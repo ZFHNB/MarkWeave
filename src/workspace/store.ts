@@ -38,13 +38,17 @@ export function createDocument(
   now?: number,
   filePath?: string
 ): StoredDocument {
+  const initialContent = content ?? "";
   return {
     id: generateId(),
     title: title ?? "未命名.md",
-    content: content ?? "",
+    content: initialContent,
     updatedAt: now ?? Date.now(),
     dirty: false,
     ...(filePath !== undefined ? { filePath } : {}),
+    // 建立基线：内置示例文档（欢迎页等）自带内容但没有磁盘路径，
+    // 若没有基线，关窗时会被当成"未保存的新文档"而反复弹提示。
+    savedContent: initialContent,
   };
 }
 

@@ -33,7 +33,7 @@ import {
   uniqueTitle,
 } from "./workspace/store";
 import { applyDocumentSwitch } from "./workspace/session";
-import { isContentDirty } from "./workspace/dirty-state";
+import { isContentDirty, normalizeForCompare } from "./workspace/dirty-state";
 import { getDesktopAPI } from "./platform/desktop";
 import { pickLocalImage } from "./editor/plugins/images";
 import { resolveImageFilePath } from "./editor/nodeviews/image-actions";
@@ -2097,6 +2097,17 @@ async function runExternalChangePass(
       continue;
     }
 
+    // mtime/size 只是廉价的触发条件，不能作为最终判据：
+    // Windows 上写入后立刻 stat 可能拿到尚未刷新的元数据，
+    // 导致把自己刚保存的文件误判为"外部修改"。
+    // 这里读一次磁盘内容，与编辑器里的内容按同样规则归一化后比较；
+    // 一致就说明只是元数据抖动，直接刷新基线，不打扰用户。
+    const diskContent = await api.readFile?.(tracked.path);
+    if (diskContent && !doc.dirty && sameMarkdown(doc.content, diskContent.content)) {
+      trackedFiles.set(docId, markLocalWrite(tracked, stat));
+      continue;
+    }
+
     let reload = false;
     externalChangePrompting.add(docId);
     try {
@@ -2787,7 +2798,12 @@ async function handleSave() {
         doc.title = fileName;
       }
       // 另存成功后重建基线，避免立刻又被判为"有未保存修改"
-      if (doc) doc.savedContent = rawContent;
+      if (doc) {
+        doc.savedContent = rawContent;
+        doc.dirty = false;
+        tabState = updateTabTitle(tabState, doc.id, doc.title, false);
+        renderTabs();
+      }
       syncTitle(doc ? doc.title : currentDoc.title);
       renderFileList();
       flushSave();
@@ -2831,7 +2847,12 @@ async function handleSaveAs() {
       if (doc && doc.title !== fileName) {
         doc.title = fileName;
       }
-      if (doc) doc.savedContent = content;
+      if (doc) {
+        doc.savedContent = content;
+        doc.dirty = false;
+        tabState = updateTabTitle(tabState, doc.id, doc.title, false);
+        renderTabs();
+      }
       syncTitle(doc ? doc.title : currentDoc.title);
       renderFileList();
       flushSave();
@@ -4658,6 +4679,9 @@ async function writeDocumentToDisk(docId: string): Promise<boolean> {
     // 保存成功后以当前内容为新基线，否则下次打开/比较仍被判为脏
     updated.savedContent = raw;
     syncTitle(updated.title);
+    // 标签页上的「未保存」圆点也依赖 tabState，不改它蓝点会一直留着
+    tabState = updateTabTitle(tabState, updated.id, updated.title, false);
+    renderTabs();
   }
   renderFileList();
   flushSave();
@@ -5367,11 +5391,28 @@ function scheduleAutoSaveOnChange() {
  * - 空白临时文档（关掉全部标签后自动生成的那张）：同样按"有字才算"处理，
  *   因此用户没输入时直接退出，输入过才提示保存。
  */
+/**
+ * 两段 Markdown 是否等价（忽略末尾换行、行尾空白、换行符风格）。
+ *
+ * 用于区分"文件真的被外部改了"与"只是元数据抖动"：
+ * 保存后立刻轮询时，Windows 可能还没刷新 stat 信息，mtime/size
+ * 对不上但内容其实一模一样。
+ */
+function sameMarkdown(a: string, b: string): boolean {
+  return normalizeForCompare(a) === normalizeForCompare(b);
+}
+
 function hasUnsavedContent(): boolean {
   return documents.some((doc) => {
     if (!doc.dirty) return false;
+    // 有磁盘路径：dirty 就说明与磁盘不一致
     if (doc.filePath) return true;
-    return doc.content.trim().length > 0;
+
+    // 未命名文档：以基线判断是否真的被改过。
+    // 内置示例文档（欢迎页等）自带初始内容，createDocument 已为它们
+    // 建立基线，因此不会让用户每次关闭都去保存它们；
+    // 用户一旦编辑，内容偏离基线，仍会正常提示。
+    return isContentDirty(doc);
   });
 }
 
