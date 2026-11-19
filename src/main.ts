@@ -195,6 +195,18 @@ import {
   type PaperSize,
 } from "./platform/pdf-options";
 
+// MinerU 设置的默认值。
+// 必须定义在模块顶部：启动早期（恢复工作区时）就会经由 loadSettings()
+// 访问它。若定义在使用点之后，会触发 TDZ 错误
+// （Cannot access 'DEFAULT_MINERU_SETTINGS' before initialization），
+// 整个应用初始化中断，表现为标签栏空白、同一文件被重复打开等异常。
+const DEFAULT_MINERU_SETTINGS: MineruSettings & { cloudUploadConfirmed: boolean } = {
+  mode: "local",
+  cloud: { endpoint: "", hasApiKey: false, keySource: "none" },
+  location: { ...DEFAULT_OUTPUT_LOCATION },
+  cloudUploadConfirmed: false,
+};
+
 // 预设文档 1: 欢迎与特性演示
 const docWelcome = `# 欢迎使用 MarkWeave
 
@@ -3060,13 +3072,6 @@ function loadPdfOptions(): PdfOptions {
     return DEFAULT_PDF_OPTIONS;
   }
 }
-
-const DEFAULT_MINERU_SETTINGS: MineruSettings & { cloudUploadConfirmed: boolean } = {
-  mode: "local",
-  cloud: { endpoint: "", hasApiKey: false, keySource: "none" },
-  location: { ...DEFAULT_OUTPUT_LOCATION },
-  cloudUploadConfirmed: false,
-};
 
 /** MinerU 设置的本地存档（密钥本身不在这里，走 safeStorage） */
 function loadMineruSettings(): MineruSettings {
