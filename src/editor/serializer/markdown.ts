@@ -77,8 +77,18 @@ export function markdownToDoc(markdownText: string, schema: Schema): PMNode {
     return schema.nodes.doc.createAndFill() || schema.node("doc", null, [schema.node("paragraph")]);
   }
 
+  // 0. 保护表格单元格里的转义管道符。
+  //
+  // GFM 表格里写 `\|` 表示"单元格内的字面竖线"。markdown-it 的表格插件
+  // 会先按未转义的 | 切分列，`\|` 若原样传入，会把一个单元格拆成两个，
+  // 导致列数错乱、序列化时多余列被丢弃（数据丢失）。
+  // 这里换成占位符，解析完成后再还原。
+  const PIPE_PLACEHOLDER = "MWPIPEESCAPEDPLACEHOLDER";
+  // 注意正则要匹配「反斜杠 + 竖线」两个字符：\\\| → \|
+  let processedInput = markdownText.replace(/\\\|/g, PIPE_PLACEHOLDER);
+
   // 1. 特殊块预处理 (如数学公式块 $$ ... $$)
-  let processed = markdownText.replace(/\$\$([\s\S]*?)\$\$/g, (_match, formula) => {
+  let processed = processedInput.replace(/\$\$([\s\S]*?)\$\$/g, (_match, formula) => {
     return `<div data-math-block="true" data-formula="${encodeURIComponent(formula.trim())}"></div>`;
   });
 
@@ -92,6 +102,19 @@ export function markdownToDoc(markdownText: string, schema: Schema): PMNode {
   const renderedHTML = currentParser().render(processed);
   const tempDiv = document.createElement("div");
   tempDiv.innerHTML = renderedHTML;
+
+  // 2.0 还原被保护的转义管道符（见上方 PIPE_PLACEHOLDER 的说明）。
+  // 解析阶段它们用占位符躲过了列切分，这里再变回普通竖线；
+  // 序列化时 serializeInlines 会自动补回转义。
+  if (renderedHTML.includes(PIPE_PLACEHOLDER)) {
+    tempDiv.querySelectorAll("*").forEach((el) => {
+      el.childNodes.forEach((node) => {
+        if (node.nodeType === Node.TEXT_NODE && node.nodeValue?.includes(PIPE_PLACEHOLDER)) {
+          node.nodeValue = node.nodeValue.split(PIPE_PLACEHOLDER).join("|");
+        }
+      });
+    });
+  }
 
   // 2.1 标记引用式链接，便于序列化时写回 [text][id]
   annotateReferenceLinks(tempDiv, references, processed);
@@ -164,6 +187,11 @@ export function docToMarkdown(doc: PMNode): string {
 
       case "horizontal_rule": {
         return "---";
+      }
+
+      case "html_block": {
+        // 原样写回，不做任何改写（注释、details、iframe 等都要保真）
+        return node.attrs.raw || "";
       }
 
       case "code_block": {
@@ -307,18 +335,40 @@ export function docToMarkdown(doc: PMNode): string {
   }
 
   function serializeListItem(item: PMNode, depth: number): string {
-    return item.content.content
-      .map((block) => {
-        if (
-          block.type.name === "bullet_list" ||
-          block.type.name === "ordered_list" ||
-          block.type.name === "task_list"
-        ) {
-          return serializeNode(block, depth + 1);
-        }
-        return serializeNode(block, depth);
-      })
-      .join("\n");
+    // 列表项里的后续块必须缩进到内容列，否则会脱离列表项，
+    // 被当成独立段落/代码块/表格（列表内的代码块、表格、续段都会跑掉）。
+    const indent = "  ".repeat(depth);
+    const continuation = " ".repeat(indent.length + 2);
+    const blocks = item.content.content;
+    if (blocks.length === 0) return "";
+
+    let out = "";
+    blocks.forEach((block, index) => {
+      const isNestedList =
+        block.type.name === "bullet_list" ||
+        block.type.name === "ordered_list" ||
+        block.type.name === "task_list";
+
+      if (isNestedList) {
+        // 子列表紧贴父项，不加空行（否则会断开列表）
+        const text = serializeNode(block, depth + 1);
+        out += index === 0 ? text : `\n${text}`;
+        return;
+      }
+
+      const text = serializeNode(block, depth);
+      if (index === 0) {
+        out += text;
+        return;
+      }
+      // 后续块之间用空行分隔，并逐行缩进到内容列
+      const indented = text
+        .split("\n")
+        .map((line) => (line ? continuation + line : line))
+        .join("\n");
+      out += `\n\n${indented}`;
+    });
+    return out;
   }
 
   function serializeTableCell(cell: PMNode): string {
@@ -461,8 +511,15 @@ export function docToMarkdown(doc: PMNode): string {
             marks: [],
           });
         }
+      } else if (child.type.name === "html_inline") {
+        pieces.push({ text: String(child.attrs.raw || ""), marks: [] });
       } else if (child.type.name === "hard_break") {
-        pieces.push({ text: inTable ? "<br>" : "  \n", marks: [] });
+        // 软换行还原成普通换行，硬换行保留行尾两空格
+        const soft = child.attrs?.soft === true;
+        pieces.push({
+          text: inTable ? "<br>" : soft ? "\n" : "  \n",
+          marks: [],
+        });
       } else if (child.type.name === "footnote_ref") {
         pieces.push({ text: `[^${child.attrs.id || ""}]`, marks: [] });
       }

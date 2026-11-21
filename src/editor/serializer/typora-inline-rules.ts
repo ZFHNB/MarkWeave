@@ -166,5 +166,41 @@ export function applyTyporaInlineRules(md: MarkdownItLike): MarkdownItLike {
     )}">${escapeHtml(token.content || "")}</span>`;
   };
 
+  // 软换行保留。
+  //
+  // 默认（breaks: false）markdown-it 会把单个换行渲染成普通空格，
+  // 段落内的折行信息在这一步就永久丢失——往返时 "a\nb" 变成 "a b"。
+  // 这里改写 softbreak 的渲染：输出带标记的 br，
+  // schema 解析时据此生成 hard_break 并记录它是"软"换行（无尾部两空格）。
+  md.renderer.rules.softbreak = () => '<br data-softbreak="true">';
+
+  // 原始 HTML 原样保留。
+  //
+  // schema 里没有"任意 HTML"节点，若不拦截，标签会被剥掉只剩文字
+  // （<details>、<kbd>、<!-- 注释 --> 全部丢失）。这里渲染成带原文的
+  // 占位元素，由 schema 的 html_block / html_inline 接手。
+  md.renderer.rules.html_block = (tokens: any[], idx: number) => {
+    const raw = tokens[idx].content || "";
+    // 解析器内部插入的占位标签（公式块、引用式链接定义）不是用户内容，
+    // 必须原样输出，否则会被包成 html_block 而与下游处理错位。
+    if (/^<div[^>]*(data-math-block|md-link-def|data-ref-id)/.test(raw.trim())) {
+      return raw;
+    }
+    // <img> 也原样输出：宽度/对齐属性要落到 schema 的 image 节点上，
+    // 包成 html_block 就变成不透明文本，尺寸信息会读不出来。
+    if (/^<img\b/i.test(raw.trim())) {
+      return raw;
+    }
+    return `<div class="md-html-block" data-html-block="true" data-raw="${encodeURIComponent(
+      raw
+    )}"></div>`;
+  };
+  md.renderer.rules.html_inline = (tokens: any[], idx: number) => {
+    const raw = tokens[idx].content || "";
+    return `<span class="md-html-inline" data-html-inline="true" data-raw="${encodeURIComponent(
+      raw
+    )}"></span>`;
+  };
+
   return md;
 }
