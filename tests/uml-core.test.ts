@@ -226,3 +226,65 @@ describe("text wrapping", () => {
     expect(wrapText("短", 200, 14)).toEqual(["短"]);
   });
 });
+
+describe("node style attributes", () => {
+  it("round-trips style fields through serialization", () => {
+    const doc = createEmptyDocument(600, 400);
+    doc.nodes.push(
+      createNode({
+        id: "a",
+        kind: "rectangle",
+        x: 10,
+        y: 10,
+        width: 100,
+        height: 60,
+        text: "样式",
+        fontSize: 18,
+        textColor: "#dc2626",
+        strokeWidth: 3,
+        strokeStyle: "dashed",
+        fill: "#dbeafe",
+      })
+    );
+    const { document } = parseUMLDocument(serializeUMLDocument(doc));
+    const n = document.nodes[0];
+    expect(n.fontSize).toBe(18);
+    expect(n.textColor).toBe("#dc2626");
+    expect(n.strokeWidth).toBe(3);
+    expect(n.strokeStyle).toBe("dashed");
+    expect(n.fill).toBe("#dbeafe");
+  });
+
+  it("omits default-valued style fields to keep files small", () => {
+    const doc = createEmptyDocument();
+    doc.nodes.push(createNode({ id: "a", kind: "rectangle", width: 100, height: 60 }));
+    const json = serializeUMLDocument(doc);
+    expect(json).not.toContain("fontSize");
+    expect(json).not.toContain("strokeWidth");
+    expect(json).not.toContain("strokeStyle");
+  });
+
+  it("renders custom font size and colours", () => {
+    const doc = createEmptyDocument(300, 200);
+    doc.nodes.push(
+      createNode({
+        id: "a",
+        kind: "rectangle",
+        x: 10,
+        y: 10,
+        width: 200,
+        height: 100,
+        text: "文字",
+        fontSize: 24,
+        textColor: "#ff0000",
+        strokeWidth: 4,
+        strokeStyle: "dotted",
+      })
+    );
+    const svg = renderUMLToSVG(doc);
+    expect(svg).toContain('font-size="24"');
+    expect(svg).toContain('fill="#ff0000"');
+    expect(svg).toContain('stroke-width="4"');
+    expect(svg).toContain('stroke-dasharray="2 4"');
+  });
+});

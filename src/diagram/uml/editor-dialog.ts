@@ -10,6 +10,7 @@ import { createEmptyDocument } from "./model";
 import { UMLEditorState } from "./editor-state";
 import { UMLCanvas } from "./canvas";
 import { parseUMLDocument, serializeUMLDocument } from "./serializer";
+import { UmlPropertiesPanel } from "./properties-panel";
 
 export interface UmlEditorDialogOptions {
   /** 已有图形内容；为空时创建空白画布 */
@@ -39,6 +40,9 @@ const SHAPE_GROUPS: { title: string; items: { kind: ShapeKind; label: string; gl
   },
 ];
 
+/** 连线模式是工具而非图形，单独列出 */
+const CONNECTOR_TOOL = { label: "连线", glyph: "↗", hint: "从图形拖到另一个图形" };
+
 export class UmlEditorDialog {
   readonly dom: HTMLElement;
   private canvas: UMLCanvas;
@@ -49,6 +53,7 @@ export class UmlEditorDialog {
   private redoBtn: HTMLButtonElement;
   private zoomLabel: HTMLElement;
   private statusEl: HTMLElement;
+  private props: UmlPropertiesPanel;
   private closed = false;
 
   constructor(options: UmlEditorDialogOptions) {
@@ -80,6 +85,7 @@ export class UmlEditorDialog {
         <div class="uml-editor-body">
           <aside class="uml-palette" id="uml-palette"></aside>
           <div class="uml-editor-stage" id="uml-stage"></div>
+          <div class="uml-props-slot" id="uml-props-slot"></div>
         </div>
         <footer class="uml-editor-foot">
           <span id="uml-status">0 个图形 · 0 条连线</span>
@@ -110,10 +116,28 @@ export class UmlEditorDialog {
       state: this.state,
       dark: options.dark,
       gridSize: 20,
-      onSelectionChange: () => this.syncButtons(),
+      onSelectionChange: () => {
+        this.syncButtons();
+        this.syncProperties();
+      },
       onViewportChange: () => this.syncStatus(),
     });
     stage.appendChild(this.canvas.dom);
+
+    // 属性面板：放在画布右侧
+    const propsSlot = this.dom.querySelector("#uml-props-slot") as HTMLElement;
+    this.props = new UmlPropertiesPanel({
+      onChange: (patch) => {
+        const ids = this.canvas.getSelection();
+        if (ids.length !== 1) return;
+        this.state.updateNode(ids[0], patch, "修改属性");
+        this.canvas.refresh();
+        this.syncButtons();
+      },
+      onAlign: (mode) => this.alignSelection(mode),
+      onDelete: () => this.deleteSelection(),
+    });
+    propsSlot.appendChild(this.props.dom);
 
     this.buildPalette();
     this.bindActions();
@@ -154,6 +178,41 @@ export class UmlEditorDialog {
       }
       palette.appendChild(grid);
     }
+
+    // 连线工具：切换模式而不是添加图形
+    const toolTitle = document.createElement("div");
+    toolTitle.className = "uml-palette-title";
+    toolTitle.textContent = "工具";
+    palette.appendChild(toolTitle);
+
+    const toolGrid = document.createElement("div");
+    toolGrid.className = "uml-palette-grid";
+    const connectBtn = document.createElement("button");
+    connectBtn.type = "button";
+    connectBtn.className = "uml-palette-item uml-palette-tool";
+    connectBtn.id = "uml-tool-connect";
+    connectBtn.title = CONNECTOR_TOOL.hint;
+    connectBtn.setAttribute("aria-label", CONNECTOR_TOOL.hint);
+    connectBtn.setAttribute("aria-pressed", "false");
+    connectBtn.innerHTML = `<span class="uml-palette-glyph">${CONNECTOR_TOOL.glyph}</span><span class="uml-palette-label">${CONNECTOR_TOOL.label}</span>`;
+    connectBtn.addEventListener("click", () => {
+      const next = !this.canvas.isConnectMode();
+      this.canvas.setConnectMode(next);
+      connectBtn.classList.toggle("is-active", next);
+      connectBtn.setAttribute("aria-pressed", String(next));
+      this.statusHint(next ? "连线模式：从图形拖到另一个图形" : "");
+    });
+    toolGrid.appendChild(connectBtn);
+    palette.appendChild(toolGrid);
+  }
+
+  /** 底部状态栏的临时提示（例如连线模式说明） */
+  private statusHint(text: string): void {
+    if (!text) {
+      this.syncStatus();
+      return;
+    }
+    if (this.statusEl) this.statusEl.textContent = text;
   }
 
   /* ================= 顶部动作 ================= */
@@ -215,6 +274,79 @@ export class UmlEditorDialog {
       ? `重做：${this.state.redoLabel()} (Ctrl+Shift+Z)`
       : "重做 (Ctrl+Shift+Z)";
     this.syncStatus();
+  }
+
+  /** 把画布选中状态同步到属性面板 */
+  private syncProperties(): void {
+    if (!this.props) return;
+    const ids = this.canvas.getSelection();
+    const nodes = ids
+      .map((id) => this.state.getNode(id))
+      .filter((n): n is NonNullable<typeof n> => Boolean(n && n.kind));
+    this.props.update(nodes);
+  }
+
+  /**
+   * 对齐选中图形。
+   *
+   * left/center/right 按选中集合的包围盒对齐；top/middle/bottom 同理。
+   * 单个图形时对齐到画布（左/中/右、上/中/下）。
+   */
+  private alignSelection(mode: "left" | "center" | "right" | "top" | "middle" | "bottom"): void {
+    const ids = this.canvas.getSelection();
+    if (ids.length === 0) return;
+
+    const nodes = ids.map((id) => this.state.getNode(id)).filter(Boolean) as NonNullable<
+      ReturnType<typeof this.state.getNode>
+    >[];
+    if (nodes.length === 0) return;
+
+    const doc = this.state.getDocument();
+
+    if (nodes.length === 1) {
+      // 单选：对齐到画布
+      const node = nodes[0];
+      this.state.batch("对齐图形", () => {
+        if (mode === "left") this.state.updateNodeTransient(node.id, { x: 20 });
+        else if (mode === "center") this.state.updateNodeTransient(node.id, { x: (doc.width - node.width) / 2 });
+        else if (mode === "right") this.state.updateNodeTransient(node.id, { x: doc.width - node.width - 20 });
+        else if (mode === "top") this.state.updateNodeTransient(node.id, { y: 20 });
+        else if (mode === "middle") this.state.updateNodeTransient(node.id, { y: (doc.height - node.height) / 2 });
+        else this.state.updateNodeTransient(node.id, { y: doc.height - node.height - 20 });
+      });
+    } else {
+      const minX = Math.min(...nodes.map((n) => n.x));
+      const maxX = Math.max(...nodes.map((n) => n.x + n.width));
+      const minY = Math.min(...nodes.map((n) => n.y));
+      const maxY = Math.max(...nodes.map((n) => n.y + n.height));
+
+      this.state.batch("对齐图形", () => {
+        for (const node of nodes) {
+          if (mode === "left") this.state.updateNodeTransient(node.id, { x: minX });
+          else if (mode === "right") this.state.updateNodeTransient(node.id, { x: maxX - node.width });
+          else if (mode === "center") this.state.updateNodeTransient(node.id, { x: (minX + maxX) / 2 - node.width / 2 });
+          else if (mode === "top") this.state.updateNodeTransient(node.id, { y: minY });
+          else if (mode === "bottom") this.state.updateNodeTransient(node.id, { y: maxY - node.height });
+          else this.state.updateNodeTransient(node.id, { y: (minY + maxY) / 2 - node.height / 2 });
+        }
+      });
+    }
+
+    this.canvas.refresh();
+    this.syncButtons();
+  }
+
+  /** 删除画布上选中的图形 */
+  private deleteSelection(): void {
+    const ids = this.canvas.getSelection();
+    if (ids.length === 0) return;
+    this.state.batch("删除选中", () => {
+      for (const id of ids) this.state.removeNode(id);
+    });
+    // 清空选中：删除后原 id 已不存在
+    this.canvas.clearSelection();
+    this.canvas.refresh();
+    this.syncButtons();
   }
 
   private syncStatus(): void {

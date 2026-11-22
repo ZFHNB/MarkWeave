@@ -86,6 +86,13 @@ function parseNode(raw: unknown, index: number): UMLNode | null {
     text: str(obj.text),
     textAlign:
       obj.textAlign === "left" || obj.textAlign === "right" ? obj.textAlign : "center",
+    fontSize: typeof obj.fontSize === "number" ? obj.fontSize : undefined,
+    textColor: str(obj.textColor),
+    strokeWidth: typeof obj.strokeWidth === "number" ? obj.strokeWidth : undefined,
+    strokeStyle:
+      obj.strokeStyle === "dashed" || obj.strokeStyle === "dotted"
+        ? obj.strokeStyle
+        : undefined,
     radius: typeof obj.radius === "number" ? obj.radius : undefined,
     rotation: typeof obj.rotation === "number" ? obj.rotation : undefined,
   };
@@ -233,6 +240,10 @@ export function serializeUMLDocument(doc: UMLDocument): string {
       if (n.fill) out.fill = n.fill;
       if (n.stroke) out.stroke = n.stroke;
       if (n.textAlign && n.textAlign !== "center") out.textAlign = n.textAlign;
+      if (typeof n.fontSize === "number" && n.fontSize !== 14) out.fontSize = n.fontSize;
+      if (n.textColor) out.textColor = n.textColor;
+      if (typeof n.strokeWidth === "number" && n.strokeWidth !== 2) out.strokeWidth = n.strokeWidth;
+      if (n.strokeStyle && n.strokeStyle !== "solid") out.strokeStyle = n.strokeStyle;
       if (typeof n.radius === "number") out.radius = n.radius;
       if (typeof n.rotation === "number") out.rotation = n.rotation;
       return out;

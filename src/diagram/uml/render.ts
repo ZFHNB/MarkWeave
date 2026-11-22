@@ -75,7 +75,16 @@ export function shapeMarkup(
   const { x, y, width: w, height: h } = node;
   const fill = node.fill || theme.nodeFill;
   const stroke = node.stroke || theme.nodeStroke;
-  const common = `fill="${esc(fill)}" stroke="${esc(stroke)}" stroke-width="2"`;
+  const strokeWidth = node.strokeWidth ?? 2;
+  const strokeDash =
+    node.strokeStyle === "dashed"
+      ? ` stroke-dasharray="8 6"`
+      : node.strokeStyle === "dotted"
+      ? ` stroke-dasharray="2 4"`
+      : "";
+  const common = `fill="${esc(fill)}" stroke="${esc(stroke)}" stroke-width="${round(
+    strokeWidth
+  )}"${strokeDash}`;
   const idAttr = includeId ? ` data-node-id="${esc(node.id)}"` : "";
 
   let shape = "";
@@ -179,18 +188,24 @@ function nodeText(node: UMLNode, theme: UMLTheme): string {
       : node.x + node.width / 2;
 
   // 粗略按字符宽度折行：CJK 视为 1em，ASCII 视为 0.55em
+  const fontSize = node.fontSize ?? 14;
   const maxWidth = node.width - 20;
-  const lines = wrapText(text, maxWidth, 14);
+  const lines = wrapText(text, maxWidth, fontSize);
 
-  const lineHeight = 18;
+  const lineHeight = Math.round(fontSize * 1.3);
   const startY = node.y + node.height / 2 - ((lines.length - 1) * lineHeight) / 2;
 
   const tspans = lines
-    .map((line, i) => `<tspan x="${round(x)}" y="${round(startY + i * lineHeight + 5)}">${esc(line)}</tspan>`)
+    .map(
+      (line, i) =>
+        `<tspan x="${round(x)}" y="${round(
+          startY + i * lineHeight + fontSize * 0.35
+        )}">${esc(line)}</tspan>`
+    )
     .join("");
 
-  return `<text text-anchor="${anchor}" font-size="14" fill="${esc(
-    theme.text
+  return `<text text-anchor="${anchor}" font-size="${round(fontSize)}" fill="${esc(
+    node.textColor || theme.text
   )}" style="user-select:none">${tspans}</text>`;
 }
 

@@ -47,6 +47,14 @@ export interface UMLNode {
   text?: string;
   /** 文字相对图形的位置 */
   textAlign?: "left" | "center" | "right";
+  /** 文字字号（px），缺省 14 */
+  fontSize?: number;
+  /** 文字颜色；空则跟随主题 */
+  textColor?: string;
+  /** 描边宽度，缺省 2 */
+  strokeWidth?: number;
+  /** 线型（节点描边） */
+  strokeStyle?: "solid" | "dashed" | "dotted";
   /** 圆角半径（仅 rounded 与 generic 使用） */
   radius?: number;
   /** 旋转角度（度），当前仅存储不渲染 */
@@ -118,6 +126,10 @@ export function createNode(partial: Partial<UMLNode> & { kind: ShapeKind }): UML
     stroke: partial.stroke,
     text: partial.text,
     textAlign: partial.textAlign ?? "center",
+    fontSize: partial.fontSize,
+    textColor: partial.textColor,
+    strokeWidth: partial.strokeWidth,
+    strokeStyle: partial.strokeStyle,
     radius: partial.radius,
     rotation: partial.rotation,
   };

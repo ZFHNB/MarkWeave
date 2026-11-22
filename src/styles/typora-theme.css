@@ -3895,3 +3895,196 @@ body.theme-night .ty-theme-icon-sun {
 .uml-svg .uml-edge.is-selected > path {
   stroke: var(--primary-color);
 }
+
+/* ================= UML 属性面板 ================= */
+.uml-props-slot {
+  width: 232px;
+  flex: 0 0 auto;
+  border-left: 1px solid var(--border-color);
+  background: var(--sidebar-bg-color);
+  overflow-y: auto;
+}
+
+.uml-props {
+  padding: 12px;
+  font-size: 12px;
+  color: var(--text-color);
+}
+
+.uml-props-empty {
+  padding: 24px 12px;
+  text-align: center;
+  color: var(--meta-mark-color);
+  line-height: 1.7;
+}
+
+.uml-props-empty span {
+  font-size: 11px;
+  opacity: 0.75;
+}
+
+.uml-props-head {
+  font-size: 13px;
+  font-weight: 600;
+  margin-bottom: 10px;
+}
+
+.uml-props-section {
+  padding: 10px 0;
+  border-top: 1px solid var(--border-color);
+}
+
+.uml-props-section:first-of-type {
+  border-top: none;
+}
+
+.uml-props-label {
+  display: block;
+  font-size: 11px;
+  color: var(--meta-mark-color);
+  margin: 8px 0 5px;
+}
+
+.uml-props-hint {
+  font-size: 11px;
+  color: var(--meta-mark-color);
+  margin-bottom: 6px;
+}
+
+.uml-props-text {
+  width: 100%;
+  border: 1px solid var(--border-color);
+  border-radius: 4px;
+  padding: 5px 7px;
+  font-size: 12px;
+  font-family: inherit;
+  background: var(--bg-color);
+  color: var(--text-color);
+  resize: vertical;
+  outline: none;
+}
+
+.uml-props-text:focus {
+  border-color: var(--primary-color);
+}
+
+.uml-props-range {
+  width: 100%;
+  margin: 2px 0;
+}
+
+.uml-props-value {
+  font-size: 11px;
+  color: var(--meta-mark-color);
+}
+
+.uml-props-align {
+  display: flex;
+  gap: 4px;
+  flex-wrap: wrap;
+  margin-bottom: 6px;
+}
+
+.uml-props-align .uml-btn {
+  flex: 1;
+  min-width: 52px;
+}
+
+.uml-props-swatches {
+  display: grid;
+  grid-template-columns: repeat(6, 1fr);
+  gap: 4px;
+}
+
+.uml-swatch {
+  width: 100%;
+  aspect-ratio: 1;
+  border: 1px solid var(--border-color);
+  border-radius: 4px;
+  cursor: pointer;
+  padding: 0;
+}
+
+.uml-swatch:hover {
+  border-color: var(--primary-color);
+}
+
+.uml-swatch.is-active {
+  outline: 2px solid var(--primary-color);
+  outline-offset: 1px;
+}
+
+.uml-swatch-none {
+  background: var(--bg-color);
+  color: var(--meta-mark-color);
+  font-size: 11px;
+  line-height: 1;
+}
+
+.uml-props-size {
+  display: flex;
+  gap: 8px;
+}
+
+.uml-props-size label {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  color: var(--meta-mark-color);
+}
+
+.uml-props-num {
+  width: 100%;
+  min-width: 0;
+  border: 1px solid var(--border-color);
+  border-radius: 4px;
+  padding: 3px 5px;
+  font-size: 12px;
+  background: var(--bg-color);
+  color: var(--text-color);
+  outline: none;
+}
+
+.uml-props-num:focus {
+  border-color: var(--primary-color);
+}
+
+.uml-btn-danger {
+  color: #dc2626;
+  border-color: rgba(220, 38, 38, 0.4);
+}
+
+.uml-btn-danger:hover {
+  color: #dc2626;
+  border-color: #dc2626;
+  background: rgba(220, 38, 38, 0.06);
+}
+
+/* 连线工具按钮 */
+.uml-palette-tool {
+  grid-column: span 2;
+  flex-direction: row !important;
+  justify-content: center;
+  gap: 6px !important;
+}
+
+.uml-palette-tool .uml-palette-glyph {
+  font-size: 16px;
+}
+
+.uml-palette-tool.is-active {
+  border-color: var(--primary-color);
+  color: var(--primary-color);
+  background: rgba(66, 133, 244, 0.1);
+}
+
+/* 连线模式下光标提示 */
+.uml-canvas.is-connect-mode {
+  cursor: crosshair;
+}
+
+.uml-canvas.is-connect-mode .uml-svg .uml-node {
+  cursor: crosshair;
+}

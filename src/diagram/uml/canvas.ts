@@ -12,7 +12,7 @@
 
 import type { ShapeKind } from "./model";
 import { renderUMLToSVG, themeFor } from "./render";
-import { hitTest, nodesInRect, snapToGrid } from "./hit-test";
+import { hitTest, nearestPort, nodesInRect, snapToGrid } from "./hit-test";
 import type { UMLEditorState } from "./editor-state";
 
 export interface CanvasOptions {
@@ -26,7 +26,7 @@ export interface CanvasOptions {
   onViewportChange?: () => void;
 }
 
-type DragMode = "none" | "move" | "box" | "pan";
+type DragMode = "none" | "move" | "box" | "pan" | "connect";
 
 interface DragState {
   mode: DragMode;
@@ -37,6 +37,9 @@ interface DragState {
   /** 框选起点（画布坐标） */
   boxStart?: { x: number; y: number };
   currentBox?: { x: number; y: number };
+  /** 连线：起点图形与当前指针位置 */
+  connectFrom?: { nodeId: string; port: "top" | "right" | "bottom" | "left" };
+  connectTo?: { x: number; y: number };
   moved: boolean;
 }
 
@@ -50,6 +53,8 @@ export class UMLCanvas {
   private drag: DragState = { mode: "none", startX: 0, startY: 0, originals: new Map(), moved: false };
   private rafId = 0;
   private zoom = 1;
+  /** 连线模式：开启后从图形拖出即可创建连线 */
+  private connectMode = false;
   private panX = 0;
   private panY = 0;
 
@@ -105,6 +110,31 @@ export class UMLCanvas {
 
   private renderSelectionBox(): void {
     this.overlay.innerHTML = "";
+
+    // 连线拖拽中的预览线
+    if (this.drag.mode === "connect" && this.drag.connectFrom && this.drag.connectTo) {
+      const node = this.state.getNode(this.drag.connectFrom.nodeId);
+      if (node) {
+        const start = this.portPoint(node, this.drag.connectFrom.port);
+        const end = this.drag.connectTo;
+        const svgNs = "http://www.w3.org/2000/svg";
+        const preview = document.createElementNS(svgNs, "svg");
+        preview.classList.add("uml-connect-preview");
+        preview.style.cssText = "position:absolute;inset:0;pointer-events:none;overflow:visible";
+        const line = document.createElementNS(svgNs, "line");
+        line.setAttribute("x1", String(start.x * this.zoom + this.panX));
+        line.setAttribute("y1", String(start.y * this.zoom + this.panY));
+        line.setAttribute("x2", String(end.x * this.zoom + this.panX));
+        line.setAttribute("y2", String(end.y * this.zoom + this.panY));
+        line.setAttribute("stroke", "var(--primary-color)");
+        line.setAttribute("stroke-width", "2");
+        line.setAttribute("stroke-dasharray", "6 4");
+        preview.appendChild(line);
+        this.overlay.appendChild(preview);
+      }
+      return;
+    }
+
     if (this.drag.mode !== "box" || !this.drag.boxStart || !this.drag.currentBox) return;
 
     const { boxStart, currentBox } = this.drag;
@@ -164,6 +194,26 @@ export class UMLCanvas {
 
     if (hit) {
       this.dom.focus();
+
+      // 连线模式：从图形上按下就开始拉线
+      if (this.connectMode && hit.kind === "node") {
+        const node = this.state.getNode(hit.id);
+        if (node) {
+          this.drag = {
+            mode: "connect",
+            startX: p.x,
+            startY: p.y,
+            originals: new Map(),
+            connectFrom: { nodeId: hit.id, port: nearestPort(p, node) },
+            connectTo: { ...p },
+            moved: false,
+          };
+          this.render();
+          event.preventDefault();
+          return;
+        }
+      }
+
       if (hit.kind === "node") {
         if (!this.selection.has(hit.id)) {
           if (!event.shiftKey) this.selection.clear();
@@ -200,6 +250,25 @@ export class UMLCanvas {
     event.preventDefault();
   };
 
+  /** 图形某条边的中点（画布坐标） */
+  private portPoint(
+    node: { x: number; y: number; width: number; height: number },
+    port: "top" | "right" | "bottom" | "left"
+  ): { x: number; y: number } {
+    const cx = node.x + node.width / 2;
+    const cy = node.y + node.height / 2;
+    switch (port) {
+      case "top":
+        return { x: cx, y: node.y };
+      case "bottom":
+        return { x: cx, y: node.y + node.height };
+      case "left":
+        return { x: node.x, y: cy };
+      default:
+        return { x: node.x + node.width, y: cy };
+    }
+  }
+
   private beginMove(p: { x: number; y: number }): void {
     const originals = new Map<string, { x: number; y: number }>();
     for (const id of this.selection) {
@@ -221,6 +290,13 @@ export class UMLCanvas {
 
     if (this.drag.mode === "box") {
       this.drag.currentBox = { ...p };
+      this.drag.moved = true;
+      this.renderSelectionBox();
+      return;
+    }
+
+    if (this.drag.mode === "connect") {
+      this.drag.connectTo = { ...p };
       this.drag.moved = true;
       this.renderSelectionBox();
       return;
@@ -267,6 +343,32 @@ export class UMLCanvas {
           if (node) this.state.updateNodeTransient(id, { x: node.x, y: node.y });
         }
       });
+    }
+
+    if (this.drag.mode === "connect" && this.drag.connectFrom) {
+      const p = this.toCanvas(event.clientX, event.clientY);
+      const target = hitTest(p, this.state.getDocument());
+      // 必须落在另一个图形上才建立连线；落在自己身上视为取消
+      if (
+        target?.kind === "node" &&
+        target.id !== this.drag.connectFrom.nodeId
+      ) {
+        const targetNode = this.state.getNode(target.id);
+        if (targetNode) {
+          this.state.addEdge({
+            from: {
+              type: "node",
+              nodeId: this.drag.connectFrom.nodeId,
+              port: this.drag.connectFrom.port,
+            },
+            to: {
+              type: "node",
+              nodeId: target.id,
+              port: nearestPort(p, targetNode),
+            },
+          });
+        }
+      }
     }
 
     this.drag = { mode: "none", startX: 0, startY: 0, originals: new Map(), moved: false };
@@ -408,6 +510,22 @@ export class UMLCanvas {
     this.selection = new Set(this.state.getDocument().nodes.map((n) => n.id));
     this.emitSelection();
     this.render();
+  }
+
+  /** 清空选中（删除图形后调用，避免残留失效 id） */
+  clearSelection(): void {
+    this.selection.clear();
+    this.emitSelection();
+  }
+
+  /** 开关连线模式；开启后从图形拖出即可创建连线 */
+  setConnectMode(enabled: boolean): void {
+    this.connectMode = enabled;
+    this.dom.classList.toggle("is-connect-mode", enabled);
+  }
+
+  isConnectMode(): boolean {
+    return this.connectMode;
   }
 
   /** 主题切换时调用 */
