@@ -2,15 +2,34 @@ import { Node as PMNode } from "prosemirror-model";
 import { EditorView, type NodeView } from "prosemirror-view";
 import { openMenuAt } from "../../ui/components";
 import { imageFileName, resolveImageFilePath } from "./image-actions";
+import { looksLikeUMLDocument, parseUMLDocument } from "../../diagram/uml/serializer";
+import { renderUMLToSVG } from "../../diagram/uml/render";
 
 /**
  * 图片节点视图（对标 Typora）：
  * - 点击选中时显示悬浮工具条（缩放 / 对齐 / 删除）
  * - 缩放与对齐仅作用于当前会话的 DOM，不写入 Markdown
  * - 支持宽高属性的图片（HTML 语法插入时保留）
+ *
+ * 另外承担 UML 图形的内嵌预览：
+ * `![说明](diagrams/x.uml.json)` 会渲染成只读图形而不是裂图。
  */
 
 const ZOOM_STEPS = [25, 33, 50, 67, 80, 100, 150, 200];
+
+/** 是否是 UML 图形文件引用 */
+export function isUmlSource(src: string): boolean {
+  return /\.uml\.json$/i.test(src.split("?")[0].split("#")[0]);
+}
+
+/** HTML 转义，用于把文件名/提示塞进 innerHTML */
+function escapeAttr(text: string): string {
+  return text
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
 
 export interface ImageViewOptions {
   /**
@@ -30,6 +49,12 @@ export interface ImageViewOptions {
   deleteNode?: () => void;
   /** 插入图片的默认对齐（center / left / right） */
   getDefaultAlign?: () => "center" | "left" | "right";
+  /** 读取文本文件（用于加载 .uml.json） */
+  readFile?: (path: string) => Promise<string | null>;
+  /** 当前是否为暗色主题，影响 UML 配色 */
+  isDarkTheme?: () => boolean;
+  /** 点击「编辑图形」时打开画布（P2 阶段接入，当前可为空） */
+  openUmlEditor?: (path: string) => void;
 }
 
 export class ImageView implements NodeView {
@@ -76,6 +101,7 @@ export class ImageView implements NodeView {
       this.updateZoomLabel();
     });
 
+    // UML 预览在下方（img 挂载到 DOM 之后）统一处理
     this.toolbar = document.createElement("span");
     this.toolbar.className = "md-image-toolbar";
     this.toolbar.setAttribute("contenteditable", "false");
@@ -120,6 +146,13 @@ export class ImageView implements NodeView {
 
     this.dom.appendChild(this.img);
     this.dom.appendChild(this.toolbar);
+
+    // UML 图形：.uml.json 引用渲染成 SVG 预览而不是 <img>。
+    // 必须等 img 挂到 DOM 之后再切换，否则 renderUmlPreview 里的
+    // img.remove() 不起作用，后面还会被重新加回来。
+    if (isUmlSource(node.attrs.src || "")) {
+      void this.renderUmlPreview();
+    }
 
     this.dom.addEventListener("click", () => this.showToolbar());
 
@@ -393,6 +426,88 @@ export class ImageView implements NodeView {
     const pos = this.getPos();
     if (typeof pos !== "number") return;
     this.view.dispatch(this.view.state.tr.delete(pos, pos + this.node.nodeSize));
+  }
+
+  /**
+   * 渲染 UML 图形预览。
+   *
+   * 读取 `.uml.json` → 解析 → 转 SVG 字符串 → 塞进 DOM。
+   * 读取失败或格式损坏时退化成一张说明卡片，而不是裂图——
+   * 至少让用户知道"这里本该有图，文件是哪个"。
+   */
+  private async renderUmlPreview(): Promise<void> {
+    const src = this.node.attrs.src || "";
+    const absolute = resolveImageFilePath(src, this.options.getDocumentPath?.() ?? null);
+
+    this.dom.classList.add("md-uml-wrap");
+    // 原本的 <img> 不需要了；同时清掉它可能留下的"加载失败"标记，
+    // 否则 .md-image-broken::after 会继续显示占位文案。
+    this.img.remove();
+    this.dom.classList.remove("md-image-broken");
+
+    const card = document.createElement("div");
+    card.className = "md-uml-card";
+    card.setAttribute("contenteditable", "false");
+    this.dom.appendChild(card);
+
+    if (!absolute) {
+      card.innerHTML = this.umlFallback(src, "无法定位图形文件（文档尚未保存？）");
+      return;
+    }
+
+    if (!this.options.readFile) {
+      card.innerHTML = this.umlFallback(src, "当前环境不支持读取图形文件");
+      return;
+    }
+
+    let raw: string | null = null;
+    try {
+      raw = await this.options.readFile(absolute);
+    } catch {
+      raw = null;
+    }
+
+    if (!raw) {
+      card.innerHTML = this.umlFallback(src, "文件不存在或无法读取");
+      return;
+    }
+
+    if (!looksLikeUMLDocument(raw)) {
+      card.innerHTML = this.umlFallback(src, "不是有效的 .uml.json 图形文件");
+      return;
+    }
+
+    const { document: umlDoc, warnings } = parseUMLDocument(raw);
+    const dark = this.options.isDarkTheme?.() ?? false;
+
+    // 预览按容器宽度缩放：SVG 用 viewBox + width:100%
+    card.innerHTML = `
+      <div class="md-uml-preview">${renderUMLToSVG(umlDoc, { dark })}</div>
+      <div class="md-uml-footer">
+        <span class="md-uml-name">${escapeAttr(src.split("/").pop() || src)}</span>
+        <span class="md-uml-meta">${umlDoc.nodes.length} 个图形 · ${umlDoc.edges.length} 条连线</span>
+        <button type="button" class="md-uml-edit">编辑图形</button>
+      </div>
+      ${warnings.length > 0 ? `<div class="md-uml-warn">${escapeAttr(warnings.join("；"))}</div>` : ""}
+    `;
+
+    card.querySelector(".md-uml-edit")?.addEventListener("mousedown", (e) => e.preventDefault());
+    card.querySelector(".md-uml-edit")?.addEventListener("click", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      this.options.openUmlEditor?.(absolute);
+    });
+  }
+
+  /** 图形无法显示时的说明卡片 */
+  private umlFallback(src: string, reason: string): string {
+    return `
+      <div class="md-uml-fallback">
+        <div class="md-uml-fallback-title">UML 图形未显示</div>
+        <div class="md-uml-fallback-path">${escapeAttr(src)}</div>
+        <div class="md-uml-fallback-reason">${escapeAttr(reason)}</div>
+      </div>
+    `;
   }
 
   /** 相对路径 → 可加载 URL；本来就是绝对/网络地址时原样返回 */

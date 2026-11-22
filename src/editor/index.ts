@@ -75,6 +75,12 @@ export interface EditorOptions {
   copyImageToClipboard?: (src: string, absolutePath: string | null) => Promise<boolean>;
   saveImageAs?: (src: string, suggestedName: string) => Promise<boolean>;
   getImageDefaultAlign?: () => "center" | "left" | "right";
+  /** 读取文本文件（UML 图形 .uml.json 预览用） */
+  readTextFile?: (path: string) => Promise<string | null>;
+  /** 当前是否为暗色主题（UML 预览配色） */
+  isDarkTheme?: () => boolean;
+  /** 打开 UML 图形编辑器（P2 接入） */
+  openUmlEditor?: (path: string) => void;
 }
 
 export class MarkWeaveEditor {
@@ -202,6 +208,9 @@ export class MarkWeaveEditor {
             saveImageAs: (src, name) =>
               this.options.saveImageAs?.(src, name) ?? Promise.resolve(false),
             getDefaultAlign: () => this.options.getImageDefaultAlign?.() ?? "center",
+            readFile: (path) => this.options.readTextFile?.(path) ?? Promise.resolve(null),
+            isDarkTheme: () => this.options.isDarkTheme?.() ?? false,
+            openUmlEditor: (path) => this.options.openUmlEditor?.(path),
           }),
       },
       dispatchTransaction: (tr) => {

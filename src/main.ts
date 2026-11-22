@@ -586,6 +586,10 @@ const editor = new MarkWeaveEditor({
   copyImageToClipboard: (src, absolute) => copyImageToClipboard(src, absolute),
   saveImageAs: (src, name) => saveImageWithDialog(src, name),
   getImageDefaultAlign: () => loadSettings().imageDefaultAlign,
+  // UML 图形预览：读取 .uml.json 并跟随主题配色
+  readTextFile: (path) => readTextFileForPreview(path),
+  isDarkTheme: () => document.body.classList.contains("theme-night"),
+  openUmlEditor: (path) => openUmlEditorPlaceholder(path),
   onSelectionChange: (cursorPos) => {
     syncActiveOutline(cursorPos);
     updateSelectionStats();
@@ -2679,6 +2683,31 @@ async function saveImageWithDialog(src: string, suggestedName: string): Promise<
 
 /** 图片附件的目录名（与笔记同级） */
 const IMAGE_ATTACHMENT_DIR = "attachments";
+
+/** 读取文本文件供 UML 预览使用（无桌面 API 时返回 null） */
+async function readTextFileForPreview(path: string): Promise<string | null> {
+  const api = getDesktopAPI();
+  if (!api?.readFile) return null;
+  try {
+    const file = await api.readFile(path);
+    return file?.content ?? null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * 打开 UML 图形编辑器。
+ *
+ * P1 只有只读预览，这里给出明确反馈，避免按钮点了没反应；
+ * P2 会替换成全屏画布。
+ */
+function openUmlEditorPlaceholder(path: string): void {
+  void alertDialog(
+    `图形编辑画布将在下一阶段接入。\n\n文件：${path}`,
+    "即将支持"
+  );
+}
 
 /**
  * 把图片放到文档同级的 attachments/ 下，返回写进 Markdown 的相对路径。
