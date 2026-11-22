@@ -536,6 +536,20 @@ export class MarkWeaveEditor {
     this.view.focus();
   }
 
+  /**
+   * 让所有 UML 图形预览重新读取文件。
+   *
+   * 编辑完 .uml.json 保存回来后调用。直接遍历 DOM 找到对应的
+   * NodeView 实例重新渲染，比伪造文档事务更可靠。
+   */
+  public refreshImageViews(): void {
+    const host = this.view.dom;
+    host.querySelectorAll<HTMLElement>(".md-uml-wrap").forEach((el) => {
+      const view = (el as unknown as { __mwImageView?: { reload?: () => void } }).__mwImageView;
+      view?.reload?.();
+    });
+  }
+
   public focusStart() {
     const tr = this.view.state.tr.setSelection(Selection.atStart(this.view.state.doc));
     this.view.dispatch(tr);

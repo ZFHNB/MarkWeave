@@ -445,6 +445,12 @@ export class ImageView implements NodeView {
     this.img.remove();
     this.dom.classList.remove("md-image-broken");
 
+    // 挂到 DOM 上供 refreshImageViews() 找到并重新加载
+    (this.dom as unknown as { __mwImageView?: unknown }).__mwImageView = this;
+
+    // 重复渲染时先清掉旧卡片，避免叠加
+    this.dom.querySelector(".md-uml-card")?.remove();
+
     const card = document.createElement("div");
     card.className = "md-uml-card";
     card.setAttribute("contenteditable", "false");
@@ -508,6 +514,15 @@ export class ImageView implements NodeView {
         <div class="md-uml-fallback-reason">${escapeAttr(reason)}</div>
       </div>
     `;
+  }
+
+  /** 外部文件变化后重新加载（UML 编辑保存后调用） */
+  public reload(): void {
+    if (isUmlSource(this.node.attrs.src || "")) {
+      void this.renderUmlPreview();
+    } else {
+      this.img.src = this.resolveSrc(this.node.attrs.src || "");
+    }
   }
 
   /** 相对路径 → 可加载 URL；本来就是绝对/网络地址时原样返回 */

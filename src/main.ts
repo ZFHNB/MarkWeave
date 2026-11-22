@@ -164,6 +164,7 @@ import {
   needsUploadConsent,
 } from "./platform/mineru-mode";
 import { enhanceSettingsDescriptions } from "./ui/settings-tooltip";
+import { openUmlEditor } from "./diagram/uml/editor-dialog";
 import {
   computeBlockStartLines,
   findAnchorLine,
@@ -589,7 +590,7 @@ const editor = new MarkWeaveEditor({
   // UML 图形预览：读取 .uml.json 并跟随主题配色
   readTextFile: (path) => readTextFileForPreview(path),
   isDarkTheme: () => document.body.classList.contains("theme-night"),
-  openUmlEditor: (path) => openUmlEditorPlaceholder(path),
+  openUmlEditor: (path) => void openUmlEditorFor(path),
   onSelectionChange: (cursorPos) => {
     syncActiveOutline(cursorPos);
     updateSelectionStats();
@@ -2699,14 +2700,41 @@ async function readTextFileForPreview(path: string): Promise<string | null> {
 /**
  * 打开 UML 图形编辑器。
  *
- * P1 只有只读预览，这里给出明确反馈，避免按钮点了没反应；
- * P2 会替换成全屏画布。
+ * 编辑结果写回同一个 `.uml.json` 文件；保存后刷新 Markdown 预览。
+ * 文件不存在时以空白画布开始（用于"新建图形"）。
  */
-function openUmlEditorPlaceholder(path: string): void {
-  void alertDialog(
-    `图形编辑画布将在下一阶段接入。\n\n文件：${path}`,
-    "即将支持"
-  );
+async function openUmlEditorFor(path: string): Promise<void> {
+  const api = getDesktopAPI();
+  if (!api) {
+    await alertDialog("图形编辑需要桌面版。", "仅桌面版可用");
+    return;
+  }
+
+  let initialJson: string | null = null;
+  if (path) {
+    try {
+      const file = await api.readFile?.(path);
+      initialJson = file?.content ?? null;
+    } catch {
+      initialJson = null;
+    }
+  }
+
+  openUmlEditor({
+    initialJson,
+    dark: document.body.classList.contains("theme-night"),
+    onSave: async (json) => {
+      const result = await api.writeFile?.({ path, content: json });
+      if (!result?.path) {
+        await alertDialog(`保存失败：无法写入\n\n${path}`, "保存失败");
+        return false;
+      }
+      toast(`已保存图形：${extractFileName(path)}`, "success");
+      // 刷新编辑器里的 UML 预览
+      editor.refreshImageViews();
+      return true;
+    },
+  });
 }
 
 /**
