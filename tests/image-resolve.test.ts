@@ -5,19 +5,22 @@ import { schema } from "../src/editor/schema";
 import { markdownToDoc } from "../src/editor/serializer/markdown";
 
 describe("image src resolution", () => {
-  it("keeps absolute URLs, data and file URLs", () => {
+  it("keeps absolute URLs and data; rewrites file URLs for the desktop shell", () => {
     expect(resolveImageSrc("https://x.com/a.png", null, null, true)).toBe("https://x.com/a.png");
     expect(resolveImageSrc("data:image/png;base64,xxx", null, null, true)).toBe("data:image/png;base64,xxx");
-    expect(resolveImageSrc("file:///C:/a.png", null, null, true)).toBe("file:///C:/a.png");
     expect(resolveImageSrc("blob:http://x/y", null, null, true)).toBe("blob:http://x/y");
+    // 页面从 app:// 加载，file:// 会被 Chromium 拦截，必须走 __local 通道
+    expect(resolveImageSrc("file:///C:/a.png", null, null, true)).toBe("app://markweave/__local/C:/a.png");
+    // 浏览器环境保持原样
+    expect(resolveImageSrc("file:///C:/a.png", null, null, false)).toBe("file:///C:/a.png");
   });
 
   it("resolves relative paths against the document directory", () => {
     expect(resolveImageSrc("image.png", "D:/docs/note.md", null, true)).toBe(
-      "file:///D:/docs/image.png"
+      "app://markweave/__local/D:/docs/image.png"
     );
     expect(resolveImageSrc("../assets/a.png", "D:/docs/note.md", null, true)).toBe(
-      "file:///D:/docs/../assets/a.png"
+      "app://markweave/__local/D:/docs/../assets/a.png"
     );
   });
 

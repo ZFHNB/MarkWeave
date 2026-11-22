@@ -162,6 +162,43 @@ if (!gotTheLock) {
         }
 
         const decodedPath = decodeURIComponent(url.pathname).replace(/^\/+/, "");
+
+        // app://markweave/__local/<绝对路径> —— 读取本地图片。
+        //
+        // 页面从 app:// 加载，Chromium 会拦截它对 file:// 的请求，
+        // 文档里的相对路径图片因此全部加载失败。这里复用同一个协议，
+        // 用 __local/ 前缀区分"打包资源"与"磁盘文件"。
+        // 只放行图片类扩展名，避免变成任意文件读取通道。
+        if (decodedPath.startsWith("__local/")) {
+          const LOCAL_MIME = {
+            ".png": "image/png",
+            ".jpg": "image/jpeg",
+            ".jpeg": "image/jpeg",
+            ".gif": "image/gif",
+            ".webp": "image/webp",
+            ".svg": "image/svg+xml",
+            ".bmp": "image/bmp",
+            ".avif": "image/avif",
+            ".ico": "image/x-icon",
+          };
+          let localPath = decodedPath.slice("__local/".length);
+          // 去掉盘符前的多余斜杠：/D:/x → D:/x
+          localPath = localPath.replace(/^\/+/, "");
+          const ext = path.extname(localPath).toLowerCase();
+          const mime = LOCAL_MIME[ext];
+          if (!mime) return new Response("Unsupported Media Type", { status: 415 });
+
+          try {
+            const data = await fs.promises.readFile(localPath);
+            return new Response(data, {
+              status: 200,
+              headers: { "Content-Type": mime, "Cache-Control": "max-age=60" },
+            });
+          } catch (err) {
+            console.error("[app:local] 读取失败:", localPath, err && err.code);
+            return new Response("Not Found", { status: 404 });
+          }
+        }
         const relativePath = path.normalize(decodedPath || "index.html");
 
         if (relativePath.startsWith("..") || path.isAbsolute(relativePath)) {

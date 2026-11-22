@@ -31,7 +31,15 @@ export function resolveImageSrc(
   isDesktop: boolean
 ): string {
   if (!src) return src;
-  if (/^(?:https?:|data:|file:|blob:)/i.test(src)) return src;
+  if (/^(?:https?:|data:|blob:)/i.test(src)) return src;
+  // 已是 app:// 的本地通道，原样使用
+  if (/^app:\/\//i.test(src)) return src;
+  // file:// 写法（老文档 / HTML 语法插入）转成 app:// 的本地通道
+  if (/^file:\/\//i.test(src)) {
+    if (!isDesktop) return src;
+    const p = decodeURI(src.replace(/^file:\/\/\/?/i, "")).replace(/^\/([a-zA-Z]:)/, "$1");
+    return `app://markweave/__local/${p.replace(/^\/+/, "")}`;
+  }
   if (src.startsWith("#")) return src;
 
   let base: string | null = null;
@@ -58,9 +66,13 @@ export function resolveImageSrc(
   if (/^(?:https?:|data:|blob:)/i.test(cleaned)) return cleaned;
 
   if (isDesktop) {
-    // Windows 绝对路径转为 file:// URL
-    if (/^[a-zA-Z]:\//.test(cleaned)) return `file:///${cleaned}`;
-    return `file://${cleaned}`;
+    // 走 app:// 的 __local/ 通道读取本地图片。
+    //
+    // 不能直接用 file://：页面本身从 app:// 加载，Chromium 会拦截跨协议
+    // 的 file:// 请求，文档里的相对路径图片会全部"无法加载"。
+    // 主进程在 app:// 处理器里识别 __local/ 前缀并从磁盘读取。
+    const absolute = cleaned.replace(/^\/+/, "");
+    return `app://markweave/__local/${absolute}`;
   }
   return src;
 }
