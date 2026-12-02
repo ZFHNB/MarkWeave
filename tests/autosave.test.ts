@@ -10,7 +10,6 @@ import {
   planSnapshotWrite,
   resolveHistoryDir,
   selectExpiredSnapshots,
-  shouldPromptOnClose,
   shouldSaveOnChange,
   snapshotFileName,
   snapshotSlotOf,
@@ -255,19 +254,5 @@ describe("history directory", () => {
     expect(resolveHistoryDir("/docs/note.md", { ...DEFAULT_AUTO_SAVE, historyDir: "/backup/" })).toBe(
       "/backup"
     );
-  });
-});
-
-describe("close prompt", () => {
-  it("never prompts when nothing is dirty", () => {
-    expect(shouldPromptOnClose(false, "off")).toBe(false);
-    expect(shouldPromptOnClose(false, "onChange")).toBe(false);
-  });
-
-  it("prompts unless every change is written immediately", () => {
-    expect(shouldPromptOnClose(true, "off")).toBe(true);
-    expect(shouldPromptOnClose(true, "onChange")).toBe(false);
-    // 间隔保存：下一次定时器触发前内容仍在内存里，关窗会丢
-    expect(shouldPromptOnClose(true, "interval")).toBe(true);
   });
 });

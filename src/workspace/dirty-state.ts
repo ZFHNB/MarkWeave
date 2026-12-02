@@ -28,3 +28,17 @@ export function isContentDirty(doc: {
   if (baseline === undefined) return doc.content.trim().length > 0;
   return normalizeForCompare(doc.content) !== normalizeForCompare(baseline);
 }
+
+/** A never-saved placeholder with the editing buffer cleared needs no save. */
+export function needsDocumentSave(doc: {
+  content: string;
+  savedContent?: string;
+  filePath?: string;
+  temporary?: boolean;
+  dirty: boolean;
+}, content = doc.content): boolean {
+  if (doc.temporary && !doc.filePath && !content.trim()) return false;
+  if (!doc.dirty && content === doc.content) return false;
+  if (doc.filePath && content === doc.content) return doc.dirty;
+  return isContentDirty({ content, savedContent: doc.savedContent });
+}

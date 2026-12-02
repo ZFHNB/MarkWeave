@@ -1,4 +1,5 @@
-import { defineConfig } from "vite";
+import { mergeConfig } from "vite";
+import desktopConfig from "./vite.config.ts";
 
 /**
  * Web 版（参赛形态）的构建配置。
@@ -12,9 +13,9 @@ import { defineConfig } from "vite";
  *   npx vite preview --config vite.web.config.ts
  *   npx vite --config vite.web.config.ts     # 开发
  */
-export default defineConfig({
+export default mergeConfig(desktopConfig, {
+  publicDir: "../public",
   root: "./web",
-  base: "./",
   build: {
     outDir: "../dist-web",
     emptyOutDir: true,

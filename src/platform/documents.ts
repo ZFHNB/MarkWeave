@@ -1,5 +1,6 @@
 import {
   type StoredDocument,
+  isNewDocumentTitle,
   createDocument,
   uniqueTitle,
 } from "../workspace/store";
@@ -109,6 +110,9 @@ export function suggestedSaveName(
   const current = documents.find((doc) => doc.id === activeDocId);
   if (!current || !current.title || !current.title.trim()) {
     return "未命名.md";
+  }
+  if (!current.filePath && isNewDocumentTitle(current.title)) {
+    return `${current.title}.md`;
   }
   return current.title.trim();
 }

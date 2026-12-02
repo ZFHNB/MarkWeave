@@ -163,7 +163,7 @@ npm run package:dir      # 只产目录版（快，日常用）
 npm run package:portable # 只产便携版（分发用）
 ```
 
-版本号修改 `package.json` 的 `version` 字段即可。
+版本号修改 `package.json` 的 `version` 字段即可。同版本构建沿用现有的目录版路径和便携文件名。构建完成后再覆盖应用文件，目录版中的旧资料会留在原处。
 
 ---
 

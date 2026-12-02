@@ -101,6 +101,21 @@ describe("workspace store", () => {
 });
 
 describe("document switching", () => {
+  it("keeps clean documents clean when their loaded Markdown is normalized", () => {
+    const a = { ...createDocument("a.md", "1. item\r\n"), savedContent: "1. item\n\n" };
+    const b = createDocument("b.md", "unrelated");
+    const result = applyDocumentSwitch({
+      documents: [a, b],
+      activeDocId: a.id,
+      nextDocId: b.id,
+      isSourceMode: false,
+      sourceBuffer: null,
+      editorMarkdown: "1. item\n\n",
+    });
+    expect(result.documents[0].dirty).toBe(false);
+    expect(result.documents[0].content).toBe("1. item\n\n");
+  });
+
   it("saves the source buffer when in source mode", () => {
     const a = createDocument("a.md", "old-a");
     const b = createDocument("b.md", "old-b");

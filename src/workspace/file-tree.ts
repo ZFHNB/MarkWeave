@@ -1,6 +1,7 @@
 /**
  * 文件树与快速打开所需的纯逻辑（不依赖 DOM / Electron），便于单元测试。
  */
+import { fuzzyTextScore } from "../search/fuzzy";
 
 export interface FileTreeNode {
   name: string;
@@ -15,6 +16,8 @@ export interface FlatFile {
   name: string;
   path: string;
   relativePath: string;
+  size?: number;
+  mtime?: number;
 }
 
 export type SortMode =
@@ -83,27 +86,9 @@ export function sortFiles(files: FlatFile[], mode: SortMode): FlatFile[] {
 
 /** 模糊匹配：按顺序包含字符即命中，返回评分（越小越靠前） */
 export function fuzzyScore(query: string, target: string): number | null {
-  if (!query) return 0;
-  const q = query.toLowerCase();
-  const t = target.toLowerCase();
-
-  let qi = 0;
-  let score = 0;
-  let lastIndex = -1;
-  for (let ti = 0; ti < t.length && qi < q.length; ti++) {
-    if (t[ti] === q[qi]) {
-      // 连续匹配加分，起始/分隔符后匹配加分
-      const isBoundary = ti === 0 || "/\\-_. ".includes(t[ti - 1]);
-      if (lastIndex === ti - 1) score -= 2;
-      if (isBoundary) score -= 3;
-      score += ti - lastIndex;
-      lastIndex = ti;
-      qi++;
-    }
-  }
-  if (qi < q.length) return null;
-  // 越短的目标越优先
-  return score + target.length * 0.1;
+  if (!query.trim()) return 0;
+  const score = fuzzyTextScore(query, target);
+  return score > 0 ? 100 - score + Math.min(target.length, 100) * 0.03 : null;
 }
 
 export interface QuickOpenOptions {
@@ -124,8 +109,8 @@ export function quickOpen(
   for (const file of files) {
     const byName = fuzzyScore(query, file.name);
     const byPath = fuzzyScore(query, file.relativePath);
-    const score = byName !== null ? byName : byPath !== null ? byPath + 8 : null;
-    if (score !== null) scored.push({ file, score });
+    const score = Math.min(byName ?? Infinity, byPath === null ? Infinity : byPath + 8);
+    if (Number.isFinite(score)) scored.push({ file, score });
   }
 
   scored.sort((a, b) => a.score - b.score || naturalCompare(a.file.name, b.file.name));

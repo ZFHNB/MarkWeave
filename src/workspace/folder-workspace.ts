@@ -68,11 +68,7 @@ export async function openFolderWorkspace(): Promise<FolderWorkspace | null> {
   rememberLastFolder(result.root);
   return {
     root: result.root,
-    files: result.files.map((file) => ({
-      name: file.name,
-      path: file.path,
-      relativePath: file.relativePath,
-    })),
+    files: result.files,
   };
 }
 
@@ -84,11 +80,7 @@ export async function refreshFolderWorkspace(root: string): Promise<FolderWorksp
   if (!result) return null;
   return {
     root: result.root,
-    files: result.files.map((file) => ({
-      name: file.name,
-      path: file.path,
-      relativePath: file.relativePath,
-    })),
+    files: result.files,
   };
 }
 

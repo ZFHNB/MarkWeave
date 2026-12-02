@@ -12,6 +12,8 @@
  * - 标签是普通数组，不做规范化，由调用方去重。
  */
 
+import { fuzzyTextScore, normalizeSearch } from "../../src/search/fuzzy";
+
 export interface Note {
   id: string;
   title: string;
@@ -141,23 +143,26 @@ export interface ListOptions {
 export function listNotes(notes: Note[], options: ListOptions = {}): Note[] {
   const { query = "", tags = [], includeArchived = false, sort = "updated-desc" } = options;
 
-  const needle = query.trim().toLowerCase();
+  const needle = normalizeSearch(query);
+  const terms = needle.split(" ");
   const wantedTags = tags.map((t) => t.trim()).filter(Boolean);
 
-  const filtered = notes.filter((note) => {
-    if (!includeArchived && note.archived) return false;
-    if (wantedTags.length > 0 && !wantedTags.every((t) => note.tags.includes(t))) return false;
-    if (!needle) return true;
-    // 标题 + 正文一起搜；正文命中已经足以说明相关性
-    return (
-      note.title.toLowerCase().includes(needle) ||
-      note.content.toLowerCase().includes(needle)
-    );
+  const ranked = notes.flatMap((note) => {
+    if (!includeArchived && note.archived) return [];
+    if (!wantedTags.every((t) => note.tags.includes(t))) return [];
+    if (!needle) return [{ note, score: 0 }];
+
+    const title = fuzzyTextScore(needle, note.title);
+    const tags = fuzzyTextScore(needle, note.tags.join(" "));
+    const body = normalizeSearch(note.content);
+    const combined = `${normalizeSearch(note.title)} ${normalizeSearch(note.tags.join(" "))} ${body}`;
+    const score = Math.max(title + (title > 0 ? 20 : 0), tags, body.includes(needle) ? 70 : 0,
+      terms.every((term) => combined.includes(term)) ? 50 : 0);
+    return score ? [{ note, score }] : [];
   });
 
-  const sorted = [...filtered].sort((a, b) => compareNotes(a, b, sort));
-  // 置顶优先，但保持同一排序规则内部的顺序
-  return [...sorted.filter((n) => n.pinned), ...sorted.filter((n) => !n.pinned)];
+  return ranked.sort((a, b) => Number(b.note.pinned) - Number(a.note.pinned) ||
+    b.score - a.score || compareNotes(a.note, b.note, sort)).map(({ note }) => note);
 }
 
 function compareNotes(a: Note, b: Note, sort: SortMode): number {

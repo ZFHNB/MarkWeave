@@ -48,6 +48,13 @@ function requestToPromise<T>(request: IDBRequest<T>): Promise<T> {
   });
 }
 
+function transactionDone(tx: IDBTransaction): Promise<void> {
+  return new Promise((resolve, reject) => {
+    tx.oncomplete = () => resolve();
+    tx.onabort = () => reject(tx.error ?? new Error("笔记写入事务已中止"));
+  });
+}
+
 class IndexedDbRepository implements NoteRepository {
   private dbPromise: Promise<IDBDatabase> | null = null;
 
@@ -71,9 +78,7 @@ class IndexedDbRepository implements NoteRepository {
   }
 
   async save(note: Note): Promise<void> {
-    const db = await this.db();
-    const tx = db.transaction(STORE, "readwrite");
-    await requestToPromise(tx.objectStore(STORE).put(note));
+    await this.saveMany([note]);
   }
 
   async saveMany(notes: Note[]): Promise<void> {
@@ -81,23 +86,27 @@ class IndexedDbRepository implements NoteRepository {
     const db = await this.db();
     const tx = db.transaction(STORE, "readwrite");
     const store = tx.objectStore(STORE);
-    for (const note of notes) store.put(note);
-    await new Promise<void>((resolve, reject) => {
-      tx.oncomplete = () => resolve();
-      tx.onerror = () => reject(tx.error);
-    });
+    try {
+      for (const note of notes) store.put(note);
+    } catch (error) {
+      tx.abort();
+      throw error;
+    }
+    await transactionDone(tx);
   }
 
   async remove(id: string): Promise<void> {
     const db = await this.db();
     const tx = db.transaction(STORE, "readwrite");
-    await requestToPromise(tx.objectStore(STORE).delete(id));
+    tx.objectStore(STORE).delete(id);
+    await transactionDone(tx);
   }
 
   async clear(): Promise<void> {
     const db = await this.db();
     const tx = db.transaction(STORE, "readwrite");
-    await requestToPromise(tx.objectStore(STORE).clear());
+    tx.objectStore(STORE).clear();
+    await transactionDone(tx);
   }
 }
 

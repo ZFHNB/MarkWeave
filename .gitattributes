@@ -3,3 +3,5 @@
 *.ico binary
 *.woff2 binary
 *.jar binary
+*.onnx binary
+*.wasm binary

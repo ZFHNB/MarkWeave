@@ -401,6 +401,28 @@ export class MarkWeaveEditor {
     return blockSpans(this.view.state.doc);
   }
 
+  public scrollToMarkdownOffset(offset: number, highlightEnd?: number): void {
+    const spans = this.getBlockSpans();
+    if (!spans.length) return;
+    const first = spans.findIndex((span) => span.end > offset);
+    const index = first < 0 ? spans.length - 1 : first;
+    this.focus();
+    this.scrollToBlockIndex(index);
+    if (highlightEnd === undefined) return;
+    this.view.state.doc.forEach((_node, position, block) => {
+      const span = spans[block];
+      if (!span || block < index || (block > index && span.start >= highlightEnd)) return;
+      const element = this.view.nodeDOM(position);
+      if (element instanceof HTMLElement) {
+        element.animate?.([
+          { backgroundColor: "color-mix(in srgb, var(--primary-color) 24%, transparent)" },
+          { backgroundColor: "color-mix(in srgb, var(--primary-color) 24%, transparent)", offset: 0.55 },
+          { backgroundColor: "transparent" },
+        ], { duration: 2400, easing: "ease-out" });
+      }
+    });
+  }
+
   /** 当前选区文本；无选区时返回空串 */
   public getSelectionText(): string {
     const { from, to, empty } = this.view.state.selection;

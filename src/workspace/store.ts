@@ -1,4 +1,5 @@
 export const WORKSPACE_STORAGE_KEY = "markweave.workspace.v1";
+export const TEMPORARY_DOCUMENT_TITLE = "新建文档";
 
 export interface StoredDocument {
   id: string;
@@ -7,6 +8,7 @@ export interface StoredDocument {
   updatedAt: number;
   dirty: boolean;
   filePath?: string;
+  temporary?: boolean;
   /**
    * 上次与磁盘一致时的编辑器内容（归一化后）。
    *
@@ -65,8 +67,29 @@ export function createWorkspace(
   };
 }
 
+export function createTemporaryDocument(): StoredDocument {
+  return { ...createDocument(TEMPORARY_DOCUMENT_TITLE), temporary: true };
+}
+
+export function isBlankTemporaryDocument(doc: StoredDocument): boolean {
+  return Boolean(doc.temporary && !doc.filePath && !doc.content.trim());
+}
+
 export function serializeWorkspace(state: WorkspaceStateV1): string {
-  return JSON.stringify(state);
+  return JSON.stringify(withoutBlankDocuments(state, isBlankTemporaryDocument));
+}
+
+function withoutBlankDocuments(
+  state: WorkspaceStateV1,
+  omit: (doc: StoredDocument) => boolean
+): WorkspaceStateV1 {
+  const documents = state.documents.filter((doc) => !omit(doc));
+  if (documents.length === state.documents.length) return state;
+  return {
+    ...state,
+    documents,
+    activeDocId: documents.some((doc) => doc.id === state.activeDocId) ? state.activeDocId : "",
+  };
 }
 
 export function parseWorkspace(raw: string | null): WorkspaceStateV1 | null {
@@ -109,8 +132,14 @@ export function parseWorkspace(raw: string | null): WorkspaceStateV1 | null {
       if (doc.savedContent !== undefined && typeof doc.savedContent !== "string") {
         return null;
       }
+      if (doc.temporary !== undefined && typeof doc.temporary !== "boolean") return null;
     }
-    return data as WorkspaceStateV1;
+    // Older versions added a normal workspace entry every time the last tab closed.
+    return withoutBlankDocuments(data as WorkspaceStateV1, (doc) =>
+      isBlankTemporaryDocument(doc) ||
+      (!doc.filePath && !doc.dirty && !doc.content.trim() && doc.savedContent?.trim() === "" &&
+        /^未命名文档(?: \([1-9]\d*\))?\.md$/.test(doc.title))
+    );
   } catch {
     return null;
   }
@@ -135,6 +164,17 @@ export function saveWorkspace(
 ): void {
   const serialized = serializeWorkspace(state);
   storage.setItem(WORKSPACE_STORAGE_KEY, serialized);
+}
+
+export function isNewDocumentTitle(title: string): boolean {
+  return /^新建文档(?: \([1-9]\d*\))?$/.test(title);
+}
+
+export function nextNewDocumentTitle(titles: readonly string[]): string {
+  const used = new Set(titles.map((title) => title.replace(/\.(?:md|markdown)$/i, "")));
+  let title = TEMPORARY_DOCUMENT_TITLE;
+  for (let index = 1; used.has(title); index++) title = `${TEMPORARY_DOCUMENT_TITLE} (${index})`;
+  return title;
 }
 
 export function uniqueTitle(

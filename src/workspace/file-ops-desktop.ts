@@ -1,5 +1,5 @@
 import { getDesktopAPI } from "../platform/desktop";
-import { joinPath, normalizeMarkdownFileName, uniqueFileName } from "./file-ops";
+import { isValidFileName, joinPath, normalizeMarkdownFileName, uniqueFileName } from "./file-ops";
 
 export interface FileOpResult {
   ok: boolean;
@@ -22,7 +22,7 @@ export async function createMarkdownFile(
   if (!api?.createFile) return unavailable();
 
   const normalized = normalizeMarkdownFileName(name);
-  if (!normalized) return { ok: false, error: "invalid-name" };
+  if (!isValidFileName(name)) return { ok: false, error: "文件名无效" };
 
   const fileName = uniqueFileName(existingNames, normalized);
   const result = await api.createFile({ path: joinPath(folder, fileName), content });
