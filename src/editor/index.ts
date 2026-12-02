@@ -75,6 +75,12 @@ export interface EditorOptions {
   copyImageToClipboard?: (src: string, absolutePath: string | null) => Promise<boolean>;
   saveImageAs?: (src: string, suggestedName: string) => Promise<boolean>;
   getImageDefaultAlign?: () => "center" | "left" | "right";
+  /** 读取文本文件（UML 图形 .uml.json 预览用） */
+  readTextFile?: (path: string) => Promise<string | null>;
+  /** 当前是否为暗色主题（UML 预览配色） */
+  isDarkTheme?: () => boolean;
+  /** 打开 UML 图形编辑器（P2 接入） */
+  openUmlEditor?: (path: string) => void;
 }
 
 export class MarkWeaveEditor {
@@ -202,6 +208,9 @@ export class MarkWeaveEditor {
             saveImageAs: (src, name) =>
               this.options.saveImageAs?.(src, name) ?? Promise.resolve(false),
             getDefaultAlign: () => this.options.getImageDefaultAlign?.() ?? "center",
+            readFile: (path) => this.options.readTextFile?.(path) ?? Promise.resolve(null),
+            isDarkTheme: () => this.options.isDarkTheme?.() ?? false,
+            openUmlEditor: (path) => this.options.openUmlEditor?.(path),
           }),
       },
       dispatchTransaction: (tr) => {
@@ -392,6 +401,28 @@ export class MarkWeaveEditor {
     return blockSpans(this.view.state.doc);
   }
 
+  public scrollToMarkdownOffset(offset: number, highlightEnd?: number): void {
+    const spans = this.getBlockSpans();
+    if (!spans.length) return;
+    const first = spans.findIndex((span) => span.end > offset);
+    const index = first < 0 ? spans.length - 1 : first;
+    this.focus();
+    this.scrollToBlockIndex(index);
+    if (highlightEnd === undefined) return;
+    this.view.state.doc.forEach((_node, position, block) => {
+      const span = spans[block];
+      if (!span || block < index || (block > index && span.start >= highlightEnd)) return;
+      const element = this.view.nodeDOM(position);
+      if (element instanceof HTMLElement) {
+        element.animate?.([
+          { backgroundColor: "color-mix(in srgb, var(--primary-color) 24%, transparent)" },
+          { backgroundColor: "color-mix(in srgb, var(--primary-color) 24%, transparent)", offset: 0.55 },
+          { backgroundColor: "transparent" },
+        ], { duration: 2400, easing: "ease-out" });
+      }
+    });
+  }
+
   /** 当前选区文本；无选区时返回空串 */
   public getSelectionText(): string {
     const { from, to, empty } = this.view.state.selection;
@@ -525,6 +556,20 @@ export class MarkWeaveEditor {
     const node = schema.nodes.image.create({ src, alt, title });
     this.view.dispatch(this.view.state.tr.replaceSelectionWith(node).scrollIntoView());
     this.view.focus();
+  }
+
+  /**
+   * 让所有 UML 图形预览重新读取文件。
+   *
+   * 编辑完 .uml.json 保存回来后调用。直接遍历 DOM 找到对应的
+   * NodeView 实例重新渲染，比伪造文档事务更可靠。
+   */
+  public refreshImageViews(): void {
+    const host = this.view.dom;
+    host.querySelectorAll<HTMLElement>(".md-uml-wrap").forEach((el) => {
+      const view = (el as unknown as { __mwImageView?: { reload?: () => void } }).__mwImageView;
+      view?.reload?.();
+    });
   }
 
   public focusStart() {

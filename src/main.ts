@@ -25,14 +25,19 @@ import {
 import { openTableInsertDialog } from "./editor/table/insert-dialog";
 import {
   type StoredDocument,
+  isNewDocumentTitle,
+  nextNewDocumentTitle,
   type WorkspaceStateV1,
   createDocument,
+  createTemporaryDocument,
   createWorkspace,
+  isBlankTemporaryDocument,
   loadWorkspace,
   saveWorkspace,
   uniqueTitle,
 } from "./workspace/store";
 import { applyDocumentSwitch } from "./workspace/session";
+import { isContentDirty, needsDocumentSave, normalizeForCompare } from "./workspace/dirty-state";
 import { getDesktopAPI } from "./platform/desktop";
 import { pickLocalImage } from "./editor/plugins/images";
 import { resolveImageFilePath } from "./editor/nodeviews/image-actions";
@@ -63,7 +68,11 @@ import {
   rememberRecentFile,
   getFileStat,
 } from "./workspace/folder-workspace";
-import { QuickOpen } from "./workspace/quick-open";
+import { SidebarSearch } from "./workspace/sidebar-search";
+import { WorkspaceSearchIndex } from "./workspace/search-scope";
+import { bindAssistant, type AssistantHandle } from "./ai/panel";
+import { initializeEmbedding } from "./search/embedding-settings";
+import { locatePassage, passageHighlightEnd, type Passage, type SearchDocument } from "./search/passages";
 import {
   createMarkdownFile,
   renamePath,
@@ -85,6 +94,7 @@ import {
   createTabState,
   openTab,
   closeTab,
+  activateTab,
   closeOtherTabs,
   closeAllTabs,
   closeTabsToRight,
@@ -154,7 +164,6 @@ import {
   planSnapshotWrite,
   resolveHistoryDir,
   snapshotFileName,
-  shouldPromptOnClose,
   shouldSaveOnChange,
   type AutoSaveSettings,
 } from "./workspace/autosave";
@@ -163,6 +172,9 @@ import {
   needsUploadConsent,
 } from "./platform/mineru-mode";
 import { enhanceSettingsDescriptions } from "./ui/settings-tooltip";
+import { openUmlEditor } from "./diagram/uml/editor-dialog";
+import { createEmptyDocument } from "./diagram/uml/model";
+import { serializeUMLDocument } from "./diagram/uml/serializer";
 import {
   computeBlockStartLines,
   findAnchorLine,
@@ -193,6 +205,18 @@ import {
   type PdfOptions,
   type PaperSize,
 } from "./platform/pdf-options";
+
+// MinerU 设置的默认值。
+// 必须定义在模块顶部：启动早期（恢复工作区时）就会经由 loadSettings()
+// 访问它。若定义在使用点之后，会触发 TDZ 错误
+// （Cannot access 'DEFAULT_MINERU_SETTINGS' before initialization），
+// 整个应用初始化中断，表现为标签栏空白、同一文件被重复打开等异常。
+const DEFAULT_MINERU_SETTINGS: MineruSettings & { cloudUploadConfirmed: boolean } = {
+  mode: "local",
+  cloud: { endpoint: "", hasApiKey: false, keySource: "none" },
+  location: { ...DEFAULT_OUTPUT_LOCATION },
+  cloudUploadConfirmed: false,
+};
 
 // 预设文档 1: 欢迎与特性演示
 const docWelcome = `# 欢迎使用 MarkWeave
@@ -334,15 +358,25 @@ try {
   workspaceState = seededWorkspace;
 }
 
-if (!workspaceState.documents || workspaceState.documents.length === 0) {
+if (!workspaceState.documents || (!workspaceState.documents.length && workspaceState.activeDocId)) {
   workspaceState = seededWorkspace;
 }
 
 let documents: StoredDocument[] = workspaceState.documents;
+let assistant: AssistantHandle | undefined;
+let indexedDocumentList = "";
+let sidebarSearch: SidebarSearch | undefined;
 let activeDocId: string = workspaceState.activeDocId;
+if (!activeDocId) {
+  const draft = createTemporaryDocument();
+  documents = [...documents, draft];
+  activeDocId = draft.id;
+}
 if (!documents.some((d) => d.id === activeDocId)) {
   activeDocId = documents[0].id;
 }
+
+initializeEmbedding();
 
 // 初始化应用 DOM 结构
 const app = document.querySelector<HTMLDivElement>("#app")!;
@@ -350,12 +384,12 @@ app.innerHTML = `
   <!-- 侧边栏 (Sidebar) -->
   <aside class="ty-sidebar" id="sidebar" role="navigation" aria-label="侧边栏">
     <div class="ty-sidebar-tabs">
-      <div class="ty-sidebar-tab active" data-tab="outline">大纲 (Outline)</div>
-      <div class="ty-sidebar-tab" data-tab="files">文件 (Files)</div>
+      <div class="ty-sidebar-tab" data-tab="outline">大纲</div>
+      <div class="ty-sidebar-tab active" data-tab="files">文件</div>
     </div>
     <div class="ty-sidebar-content" id="sidebar-content">
       <!-- 大纲目录容器 -->
-      <div id="outline-container">
+      <div id="outline-container" hidden>
         <div class="ty-outline-toolbar">
           <input type="search" id="outline-filter" class="ty-outline-filter" placeholder="过滤标题…" aria-label="过滤大纲标题" />
           <button class="ty-outline-tool-btn" id="btn-outline-collapse" title="全部折叠">⊟</button>
@@ -364,23 +398,18 @@ app.innerHTML = `
         <div id="outline-list"></div>
       </div>
       <!-- 文件列表容器 -->
-      <div id="files-container" style="display: none;">
-        <div class="ty-files-actions" style="display: flex; gap: 6px; margin-bottom: 12px; padding: 0 4px;">
-          <button class="ty-icon-btn" id="btn-new-file" style="flex: 1; justify-content: center; border: 1px dashed var(--border-color); padding: 5px;">
-            + 新建文档
-          </button>
-          <button class="ty-icon-btn" id="btn-open-file" style="flex: 1; justify-content: center; border: 1px dashed var(--border-color); padding: 5px;">
-            📂 打开本地
-          </button>
-          <input type="file" id="local-file-input" accept=".md,.markdown,.txt,.pdf" style="display: none;" aria-label="选择本地 Markdown 或 PDF 文件" />
-        </div>
-        <div class="ty-files-actions" style="display: flex; gap: 6px; margin-bottom: 12px; padding: 0 4px;">
-          <button class="ty-icon-btn" id="btn-open-folder" style="flex: 1; justify-content: center; border: 1px dashed var(--border-color); padding: 5px;" title="打开文件夹 (Ctrl+Shift+O)">
-            🗂 打开文件夹
-          </button>
-          <button class="ty-icon-btn" id="btn-quick-open" style="flex: 1; justify-content: center; border: 1px dashed var(--border-color); padding: 5px;" title="快速打开 (Ctrl+P)">
-            🔍 快速打开
-          </button>
+      <div id="files-container">
+        <div class="ty-sidebar-search-row">
+          <div class="ty-sidebar-search" role="search" aria-label="文件搜索">
+            <button type="button" class="ty-search-mode" id="sidebar-search-mode" aria-label="混合搜索">
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"></svg>
+            </button>
+            <input type="search" id="sidebar-search-input" placeholder="搜索…" aria-label="搜索文件名或正文"
+              role="combobox" aria-controls="sidebar-search-list" aria-expanded="false" aria-autocomplete="list" />
+            <button type="button" class="ty-search-clear" id="sidebar-search-clear" aria-label="清除搜索" title="清除搜索 (Esc)" hidden>×</button>
+            <kbd class="ty-search-shortcut" aria-hidden="true">Ctrl+K</kbd>
+          </div>
+          <button type="button" class="ty-search-new" id="btn-new-file" aria-label="新建文档" title="新建文档">＋</button>
         </div>
         <div class="ty-workspace-bar" id="workspace-bar" style="display: none;">
           <span class="ty-workspace-path" id="workspace-path"></span>
@@ -391,8 +420,25 @@ app.innerHTML = `
           </div>
         </div>
         <div id="file-list-items"></div>
+        <section id="sidebar-search-results" hidden aria-label="搜索结果">
+          <div class="ty-search-results-header">
+            <span>搜索结果</span>
+            <div id="sidebar-search-status" role="status"></div>
+          </div>
+          <div id="sidebar-search-list" role="listbox" aria-label="搜索结果"></div>
+        </section>
       </div>
     </div>
+    <div class="ty-sidebar-tools" role="group" aria-label="侧栏设置">
+      <button class="ty-icon-btn ty-theme-toggle" id="btn-toggle-theme" title="切换明亮/暗色主题" aria-label="切换明亮/暗色主题">
+        <svg class="ty-theme-icon ty-theme-icon-moon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+        <svg class="ty-theme-icon ty-theme-icon-sun" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+      </button>
+      <button class="ty-icon-btn" id="btn-open-settings-quick" title="偏好设置 (Ctrl+,)" aria-label="偏好设置">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+      </button>
+    </div>
+    <input type="file" id="local-file-input" accept=".md,.markdown,.txt,.pdf" hidden aria-label="选择本地 Markdown 或 PDF 文件" />
   </aside>
 
   <!-- 主编辑区 -->
@@ -403,7 +449,7 @@ app.innerHTML = `
         <button class="ty-icon-btn ty-menu-trigger" id="btn-file-menu" title="文件菜单" aria-haspopup="menu" aria-expanded="false">
           文件
         </button>
-        <button class="ty-icon-btn" id="btn-toggle-sidebar" title="切换侧边栏" aria-label="切换侧边栏">
+        <button class="ty-icon-btn ty-editor-mode" id="btn-toggle-sidebar" title="切换侧边栏" aria-label="切换侧边栏" aria-controls="sidebar" aria-expanded="true">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2" ry="2"/><line x1="9" y1="3" x2="9" y2="21"/></svg>
         </button>
         <span class="ty-doc-title" id="doc-title">欢迎使用 MarkWeave.md</span>
@@ -416,12 +462,14 @@ app.innerHTML = `
         <button class="ty-icon-btn" id="btn-toggle-source" title="切换源码模式 (Ctrl+/)" aria-label="切换源码模式">
           <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>
         </button>
-        <button class="ty-icon-btn ty-theme-toggle" id="btn-toggle-theme" title="切换明亮/暗色主题" aria-label="切换明亮/暗色主题">
-          <svg class="ty-theme-icon ty-theme-icon-moon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
-          <svg class="ty-theme-icon ty-theme-icon-sun" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+        <button class="ty-icon-btn ty-editor-mode" id="btn-focus-mode" type="button" title="专注模式" aria-label="专注模式" aria-pressed="false">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 4H6a2 2 0 0 0-2 2v2m12-4h2a2 2 0 0 1 2 2v2m0 8v2a2 2 0 0 1-2 2h-2m-8 0H6a2 2 0 0 1-2-2v-2"/><circle cx="12" cy="12" r="2.5"/></svg>
         </button>
-        <button class="ty-icon-btn" id="btn-open-settings-quick" title="偏好设置 (Ctrl+,)" aria-label="偏好设置">
-          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+        <button class="ty-icon-btn ty-editor-mode" id="btn-typewriter-mode" type="button" title="打字机模式" aria-label="打字机模式" aria-pressed="false">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="6" width="18" height="12" rx="2"/><path d="M7 10h.01m3.3 0h.01m3.3 0h.01m3.3 0h.01M7 14h.01m3 0h4m3 0h.01"/></svg>
+        </button>
+        <button class="ty-icon-btn ty-editor-mode" id="btn-ai-assistant" type="button" title="切换 AI 侧栏" aria-label="AI 助手" aria-expanded="false">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2" ry="2"/><line x1="15" y1="3" x2="15" y2="21"/></svg>
         </button>
       </div>
     </header>
@@ -450,10 +498,6 @@ app.innerHTML = `
         <span id="stat-lines">0 行</span>
         <span id="stat-selection" class="ty-stat-selection" style="display: none;"></span>
       </div>
-      <div class="ty-footer-right">
-        <button class="ty-footer-btn" id="btn-focus-mode">专注模式</button>
-        <button class="ty-footer-btn" id="btn-typewriter-mode">打字机模式</button>
-      </div>
     </footer>
   </main>
 `;
@@ -462,6 +506,7 @@ app.innerHTML = `
 const mountEl = document.getElementById("write")!;
 const sourceEditor = document.getElementById("source-editor") as HTMLTextAreaElement;
 const outlineContainer = document.getElementById("outline-container")!;
+const filesContainer = document.getElementById("files-container")!;
 const fileListContainer = document.getElementById("file-list-items")!;
 const sidebar = document.getElementById("sidebar")!;
 const docTitleEl = document.getElementById("doc-title")!;
@@ -478,10 +523,7 @@ const btnOpenSettingsQuick = document.getElementById("btn-open-settings-quick")!
 const btnSaveFile = document.getElementById("btn-save-file") as HTMLButtonElement;
 const saveStatusEl = document.getElementById("save-status") as HTMLElement;
 const btnNewFile = document.getElementById("btn-new-file")!;
-const btnOpenFile = document.getElementById("btn-open-file")!;
 const localFileInput = document.getElementById("local-file-input") as HTMLInputElement;
-const btnOpenFolder = document.getElementById("btn-open-folder") as HTMLButtonElement;
-const btnQuickOpen = document.getElementById("btn-quick-open") as HTMLButtonElement;
 const btnRefreshFolder = document.getElementById("btn-refresh-folder") as HTMLButtonElement;
 const btnNewWorkspaceFile = document.getElementById("btn-new-workspace-file") as HTMLButtonElement;
 const btnCloseFolder = document.getElementById("btn-close-folder") as HTMLButtonElement;
@@ -517,7 +559,7 @@ function flushSave() {
       const activeDoc = documents.find((d) => d.id === activeDocId);
       if (activeDoc && activeDoc.content !== sourceEditor.value) {
         activeDoc.content = sourceEditor.value;
-        activeDoc.dirty = true;
+        activeDoc.dirty = isContentDirty(activeDoc);
         activeDoc.updatedAt = Date.now();
       }
     }
@@ -544,11 +586,13 @@ window.addEventListener("beforeunload", () => {
 });
 
 // 标题同步辅助函数
+
 function syncTitle(title: string) {
   const currentDoc = documents.find((d) => d.id === activeDocId);
   const isDirty = Boolean(currentDoc && currentDoc.filePath && currentDoc.dirty);
   const displayTitle = isDirty ? `• ${title}` : title;
-  docTitleEl.textContent = title;
+  // 两处保持一致：界面标题栏与窗口标题都反映"是否未保存"
+  docTitleEl.textContent = displayTitle;
   document.title = displayTitle;
 }
 
@@ -571,6 +615,10 @@ const editor = new MarkWeaveEditor({
   copyImageToClipboard: (src, absolute) => copyImageToClipboard(src, absolute),
   saveImageAs: (src, name) => saveImageWithDialog(src, name),
   getImageDefaultAlign: () => loadSettings().imageDefaultAlign,
+  // UML 图形预览：读取 .uml.json 并跟随主题配色
+  readTextFile: (path) => readTextFileForPreview(path),
+  isDarkTheme: () => document.body.classList.contains("theme-night"),
+  openUmlEditor: (path) => void openUmlEditorFor(path),
   onSelectionChange: (cursorPos) => {
     syncActiveOutline(cursorPos);
     updateSelectionStats();
@@ -581,16 +629,27 @@ const editor = new MarkWeaveEditor({
     if (doc) {
       if (doc.content !== md) {
         doc.content = md;
-        doc.dirty = true;
+        // 与基线比较，而不是「和上一次序列化结果是否一致」：
+        // 后者在打开文件时就会因为末尾换行等规范化差异被误判为已修改。
+        const dirty = isContentDirty(doc);
+        const changed = dirty !== doc.dirty;
+        doc.dirty = dirty;
         doc.updatedAt = Date.now();
         syncTitle(doc.title);
-        // 标签页上的「未保存」圆点依赖 tabState，必须一起刷新
-        tabState = updateTabTitle(tabState, doc.id, doc.title, true);
-        renderTabs();
+        if (changed) {
+          tabState = updateTabTitle(tabState, doc.id, doc.title, dirty);
+          renderTabs();
+          renderFileList();
+        } else {
+          sidebarSearch?.invalidate();
+        }
         scheduleSave();
-        scheduleAutoSaveOnChange();
-        // 草稿镜像与自动保存开关无关：改了就要留一份，防止误操作丢稿
-        scheduleDraftMirror(doc.id);
+        assistant?.sync();
+        if (dirty) {
+          scheduleAutoSaveOnChange();
+          // 草稿镜像与自动保存开关无关：改了就要留一份，防止误操作丢稿
+          scheduleDraftMirror(doc.id);
+        }
       }
     }
   },
@@ -605,6 +664,7 @@ const editor = new MarkWeaveEditor({
 });
 
 (window as any).__MARKWEAVE_EDITOR__ = editor;
+if (!currentDoc.dirty) currentDoc.savedContent = editor.getMarkdown();
 
 // 自动化测试钩子：把当前文档绑定到指定路径（等价于"打开过该文件"）
 (window as any).__MARKWEAVE_TEST_BIND__ = (filePath: string) => {
@@ -622,14 +682,21 @@ sourceEditor.addEventListener("input", () => {
   if (doc) {
     if (doc.content !== sourceEditor.value) {
       doc.content = sourceEditor.value;
-      doc.dirty = true;
+      const dirty = isContentDirty(doc);
+      const changed = dirty !== doc.dirty;
+      doc.dirty = dirty;
       doc.updatedAt = Date.now();
       syncTitle(doc.title);
-      tabState = updateTabTitle(tabState, doc.id, doc.title, true);
+      tabState = updateTabTitle(tabState, doc.id, doc.title, doc.dirty);
       renderTabs();
+      if (changed) renderFileList();
+      else sidebarSearch?.invalidate();
       scheduleSave();
-      scheduleAutoSaveOnChange();
-      scheduleDraftMirror(doc.id);
+      assistant?.sync();
+      if (doc.dirty) {
+        scheduleAutoSaveOnChange();
+        scheduleDraftMirror(doc.id);
+      }
     }
   }
 });
@@ -690,6 +757,11 @@ document.head.appendChild(fileItemStyle);
 // 渲染文件列表
 let workspaceRoot: string | null = loadLastFolder();
 let workspaceFiles: FlatFile[] = [];
+let workspaceRefreshId = 0;
+const workspaceIndex = new WorkspaceSearchIndex(getDesktopAPI()?.readFile);
+const changedWorkspacePaths = new Set<string>();
+let watchedWorkspaceRoot: string | null = null;
+let workspacePolling: ReturnType<typeof setInterval> | undefined;
 let activeFilePath: string | null = null;
 
 function updateSelectionStats(): void {
@@ -706,7 +778,19 @@ function updateSelectionStats(): void {
 /* ================= 文档标签页 ================= */
 let tabState: TabState = createTabState();
 
+function pruneInactivePlaceholders(): void {
+  const idle = new Set(documents
+    .filter((doc) => doc.id !== activeDocId && isBlankTemporaryDocument(doc))
+    .map((doc) => doc.id));
+  if (idle.size) {
+    documents = documents.filter((doc) => !idle.has(doc.id));
+    for (const id of idle) tabState = closeTab(tabState, id);
+    tabState = { ...tabState, closedTabs: tabState.closedTabs.filter((id) => !idle.has(id)) };
+  }
+}
+
 function syncTabsFromDocuments(): void {
+  pruneInactivePlaceholders();
   const current = documents.find((d) => d.id === activeDocId);
   if (!current) return;
   tabState = openTab(tabState, {
@@ -747,7 +831,7 @@ function renderTabs(): void {
     close.addEventListener("mousedown", (e) => e.preventDefault());
     close.addEventListener("click", (e) => {
       e.stopPropagation();
-      applyTabClose(closeTab(tabState, tab.docId));
+      void requestTabClose(closeTab(tabState, tab.docId));
     });
 
     el.appendChild(label);
@@ -756,7 +840,7 @@ function renderTabs(): void {
     el.addEventListener("auxclick", (e) => {
       if (e.button === 1) {
         e.preventDefault();
-        applyTabClose(closeTab(tabState, tab.docId));
+        void requestTabClose(closeTab(tabState, tab.docId));
       }
     });
     // 右键：关闭 / 关闭其他 / 关闭右侧 / 关闭全部
@@ -788,38 +872,85 @@ function reopenLastTab(): void {
   if (tabState.activeTabId) switchDocument(tabState.activeTabId);
 }
 
-/** 关闭当前标签（文档仍留在工作区，Ctrl+Shift+T 可重开） */
-function closeActiveTab(): void {
-  if (!tabState.activeTabId) return;
-  tabState = closeTab(tabState, tabState.activeTabId);
-  renderTabs();
-  if (tabState.activeTabId) {
-    switchDocument(tabState.activeTabId);
-  } else {
-    // 一个标签都不剩时回到第一篇文档，避免编辑器停在已关闭的文档上
-    const fallback = documents.find((d) => d.id === activeDocId) ?? documents[0];
-    if (fallback && fallback.id !== activeDocId) switchDocument(fallback.id);
+let tabClosePending = false;
+
+async function requestTabClose(plan: TabState): Promise<void> {
+  if (tabClosePending || plan === tabState) return;
+  const kept = new Set(plan.tabs.map((tab) => tab.docId));
+  const closing = tabState.tabs.filter((tab) => !kept.has(tab.docId));
+  if (!closing.length) return;
+  const closingIds = new Set(closing.map((tab) => tab.docId));
+  const dirty = documents.filter((doc) => closingIds.has(doc.id) && needsDocumentSave(doc, readDocumentMarkdown(doc)));
+  if (!dirty.length) {
+    applyTabClose(plan);
+    return;
+  }
+
+  tabClosePending = true;
+  try {
+    const choice = await promptUnsavedChanges(dirty);
+    if (choice === "cancel") return;
+
+    if (choice === "save") {
+      for (const doc of dirty) {
+        if (!await saveDocumentBeforeClose(doc.id)) return;
+      }
+      if (documents.some((doc) => closingIds.has(doc.id) && needsDocumentSave(doc, readDocumentMarkdown(doc)))) {
+        toast("保存期间文档又有修改，标签仍保持打开。", "info");
+        return;
+      }
+    } else {
+      const restore = new Map<string, string>();
+      for (const doc of dirty) {
+        const saved = doc.savedContent ?? (doc.filePath
+          ? (await getDesktopAPI()?.readFile?.(doc.filePath))?.content
+          : "");
+        if (saved === undefined) throw new Error("无法读取原文件，已保留当前草稿。");
+        restore.set(doc.id, saved);
+      }
+      for (const doc of documents) {
+        const saved = restore.get(doc.id);
+        if (saved === undefined) continue;
+        doc.content = doc.savedContent = saved;
+        doc.dirty = false;
+        resetSessionBaseline(doc.id);
+        if (doc.id === activeDocId) {
+          editor.setMarkdown(saved, { resetHistory: true });
+          if (isSourceMode) sourceEditor.value = saved;
+          doc.savedContent = isSourceMode ? saved : editor.getMarkdown();
+          syncTitle(doc.title);
+        }
+      }
+    }
+
+    let next = closing.reduce((state, tab) => closeTab(state, tab.docId), tabState);
+    if (plan.activeTabId) next = activateTab(next, plan.activeTabId);
+    applyTabClose(next);
+    flushSave();
+  } catch (error) {
+    toast(error instanceof Error ? error.message : "处理未保存修改失败，已保留标签。", "error");
+  } finally {
+    tabClosePending = false;
   }
 }
 
 /**
  * 关闭标签后的公共收尾：同步编辑器、标签栏与文件列表。
  *
- * 标签全部关掉时不必强制切回某篇文档——用户可能就是想清空标签栏，
- * 编辑器继续保持当前内容即可（文档仍在工作区，随时能重开）。
+ * 标签全部关闭后切换到空白文档。
  */
 function applyTabClose(next: TabState): void {
   const previousActive = tabState.activeTabId;
   tabState = next;
+  pruneInactivePlaceholders();
   renderTabs();
 
   if (tabState.activeTabId) {
     if (tabState.activeTabId !== activeDocId) switchDocument(tabState.activeTabId);
   } else if (previousActive) {
     // 最后一个标签也被关掉了：编辑器不该继续显示已关闭文档的内容，
-    // 换成一张空白临时文档（不落盘；用户在里面输入后，关窗时会按
-    // 「未命名文档」的既有规则提醒保存）。
-    openBlankDocument({ reuseActive: true });
+    // 换成一张空白临时文档，输入后按未保存文档处理。
+    openBlankDocument(true);
   }
 
   // 文件列表上的「已在标签栏打开」圆点依赖 tabState，必须一并刷新
@@ -827,69 +958,49 @@ function applyTabClose(next: TabState): void {
 }
 
 /**
- * 打开一张空白文档。
- *
- * - `reuseActive`：把当前这篇文档清空复用（用于「关掉最后一个标签」，
- *   避免工作区里留下一堆被关掉的残留条目）；
- * - 否则新建一篇（用于「新建文件」）。
- *
- * 两种情况都会在标签栏开一个标签，并把光标放到正文开头。
+ * 最后一个标签关闭时仅留下一个临时文档。手动新建仍创建独立记录。
  */
-function openBlankDocument(options: { reuseActive?: boolean } = {}): string {
-  const active = documents.find((d) => d.id === activeDocId);
-
-  // 只有在「这篇文档没有磁盘路径、也没有未保存内容」时才敢就地清空复用。
-  // 否则清空等于销毁用户的稿子——应该新建一篇空白文档，把原来的留在工作区。
-  const reusable =
-    options.reuseActive &&
-    active &&
-    !active.filePath &&
-    !active.dirty &&
-    active.content.trim() === "";
-
-  if (reusable) {
-    active.title = uniqueTitle(
-      documents.filter((d) => d.id !== active.id),
-      "未命名文档.md"
-    );
-    active.updatedAt = Date.now();
-    editor.setMarkdown("", { resetHistory: true });
-    if (isSourceMode) sourceEditor.value = "";
-    syncTitle(active.title);
+function openBlankDocument(temporary = false): string {
+  const active = documents.find((doc) => doc.id === activeDocId);
+  activeFilePath = null;
+  const availableTitle = () => nextNewDocumentTitle([
+    ...documents.filter((doc) => !isBlankTemporaryDocument(doc)).map(({ title }) => title),
+    ...workspaceFiles.filter(({ relativePath }) => !relativePath.includes("/")).map(({ name }) => name),
+  ]);
+  if (active && isBlankTemporaryDocument(active)) {
+    if (!temporary) {
+      active.title = availableTitle();
+      active.temporary = false;
+      syncTitle(active.title);
+    }
     syncTabsFromDocuments();
     renderFileList();
-    flushSave();
-    editor.focusStart();
-    return active.id;
+  } else {
+    const draft = temporary ? createTemporaryDocument() : createDocument(availableTitle());
+    documents.push(draft);
+    switchDocument(draft.id);
   }
-
-  const newTitle = uniqueTitle(documents, "未命名文档.md");
-  const newDoc = createDocument(newTitle, "");
-  documents.push(newDoc);
-  renderFileList();
-  switchDocument(newDoc.id);
   flushSave();
-  editor.focusStart();
-  return newDoc.id;
+  if (isSourceMode) sourceEditor.focus();
+  else editor.focusStart();
+  return activeDocId;
 }
 
 /** 关闭指定的其它标签（保留 keepId） */
 function closeOtherTabsOf(keepId: string): void {
   if (tabState.tabs.length <= 1) return;
-  applyTabClose(closeOtherTabs(tabState, keepId));
-  if (keepId !== activeDocId) switchDocument(keepId);
+  void requestTabClose(closeOtherTabs(tabState, keepId));
 }
 
 /** 关闭全部标签 */
 function closeAllTabsOf(): void {
   if (tabState.tabs.length === 0) return;
-  applyTabClose(closeAllTabs(tabState));
-  toast("已关闭全部标签，文档仍保留在工作区", "info");
+  void requestTabClose(closeAllTabs(tabState));
 }
 
 /** 关闭 keepId 右侧的全部标签 */
 function closeTabsRightOf(keepId: string): void {
-  applyTabClose(closeTabsToRight(tabState, keepId));
+  void requestTabClose(closeTabsToRight(tabState, keepId));
 }
 
 /**
@@ -917,7 +1028,7 @@ function openDocumentContextMenu(docId: string, x: number, y: number): void {
         label: isTabOpen ? "关闭" : "关闭（未打开）",
         shortcut: "Ctrl+W",
         disabled: !isTabOpen,
-        onClick: () => applyTabClose(closeTab(tabState, docId)),
+        onClick: () => void requestTabClose(closeTab(tabState, docId)),
       },
       {
         // 只有一个标签时确实没有"其他"可关，原因写在文案里
@@ -962,7 +1073,7 @@ function openWorkspaceFileContextMenu(file: FlatFile, x: number, y: number): voi
         shortcut: "Ctrl+W",
         disabled: !targetTab,
         onClick: () => {
-          if (targetTab) applyTabClose(closeTab(tabState, targetTab.docId));
+          if (targetTab) void requestTabClose(closeTab(tabState, targetTab.docId));
         },
       },
       {
@@ -1006,10 +1117,7 @@ function openTabContextMenu(docId: string, x: number, y: number): void {
       {
         label: "关闭",
         shortcut: "Ctrl+W",
-        onClick: () => {
-          tabState = closeTab(tabState, docId);
-          applyTabClose(tabState);
-        },
+        onClick: () => void requestTabClose(closeTab(tabState, docId)),
       },
       {
         label: "关闭其他标签",
@@ -1063,7 +1171,7 @@ document.addEventListener("keydown", (event) => {
   // Ctrl+W：关闭当前标签（不退出应用）
   if (!event.shiftKey && event.key.toLowerCase() === "w") {
     event.preventDefault();
-    closeActiveTab();
+    if (tabState.activeTabId) void requestTabClose(closeTab(tabState, tabState.activeTabId));
     return;
   }
 
@@ -1075,6 +1183,12 @@ document.addEventListener("keydown", (event) => {
 });
 
 function renderFileList() {
+  const membership = JSON.stringify(documents.filter((doc) => !isBlankTemporaryDocument(doc))
+    .map(({ id, filePath, title }) => [id, filePath, title]));
+  const libraryChanged = membership !== indexedDocumentList;
+  indexedDocumentList = membership;
+  assistant?.sync(libraryChanged);
+  sidebarSearch?.invalidate();
   fileListContainer.innerHTML = "";
 
   // 已打开的文件夹：展示工作区文件（点击直接读盘）
@@ -1139,7 +1253,7 @@ function renderFileList() {
     if (workspaceFiles.length > 300) {
       const more = document.createElement("div");
       more.className = "ty-file-group-title";
-      more.textContent = `…另有 ${workspaceFiles.length - 300} 个文件，请使用快速打开`;
+      more.textContent = `…另有 ${workspaceFiles.length - 300} 个文件，可用搜索查找`;
       fileListContainer.appendChild(more);
     }
 
@@ -1150,6 +1264,7 @@ function renderFileList() {
   }
 
   documents.forEach((doc) => {
+    if (isBlankTemporaryDocument(doc)) return;
     // 点的含义与标签页一致：只有「有未保存修改」才画点。
     // 不能用它表示"已打开"——用户会误以为文件被改过。
     const itemEl = document.createElement("div");
@@ -1195,6 +1310,9 @@ function renderFileList() {
               newTitle = `${newTitle}.md`;
             }
             doc.title = newTitle;
+            delete doc.temporary;
+            tabState = updateTabTitle(tabState, doc.id, doc.title, doc.dirty);
+            renderTabs();
             doc.updatedAt = Date.now();
             if (doc.id === activeDocId) {
               syncTitle(doc.title);
@@ -1326,6 +1444,12 @@ function switchDocument(newDocId: string) {
   syncTitle(nextDoc.title);
 
   editor.setMarkdown(result.contentForNextDoc, { resetHistory: true });
+
+  // 切换文档后重建基线：载入的内容与保存在内存里的写法可能有细微差异
+  // （例如末尾换行），不重建的话切回来会被误判成"有未保存修改"。
+  if (!nextDoc.dirty) {
+    nextDoc.savedContent = editor.getMarkdown();
+  }
   syncTabsFromDocuments();
 
   if (isSourceMode) {
@@ -1504,25 +1628,16 @@ function handleNewFile() {
 btnNewFile.addEventListener("click", handleNewFile);
 
 async function handleFileOpened(file: DesktopFile): Promise<boolean> {
-  if (isSourceMode) {
-    const doc = documents.find((d) => d.id === activeDocId);
-    if (doc && doc.content !== sourceEditor.value) {
-      doc.content = sourceEditor.value;
-      doc.dirty = true;
-      doc.updatedAt = Date.now();
-    }
-  } else {
-    const doc = documents.find((d) => d.id === activeDocId);
-    const md = editor.getMarkdown();
-    if (doc && doc.content !== md) {
-      doc.content = md;
-      doc.dirty = true;
-      doc.updatedAt = Date.now();
-    }
+  const doc = documents.find((d) => d.id === activeDocId);
+  const content = isSourceMode ? sourceEditor.value : editor.getMarkdown();
+  if (doc && doc.content !== content) {
+    doc.content = content;
+    doc.dirty = isContentDirty(doc);
+    doc.updatedAt = Date.now();
   }
 
   // 重新打开一个已经打开、且有未保存修改的文件时，先用磁盘内容覆盖会静默丢稿。
-  // 拖入、最近文件、快速打开、侧边栏点击都会走到这里，所以拦截放在统一入口。
+  // 拖入、最近文件、搜索、侧边栏点击都会走到这里，所以拦截放在统一入口。
   const existing = findOpenDocumentByPath(documents, file.path);
   if (wouldLoseEdits(existing, file)) {
     const confirmed = await confirmDialog(
@@ -1540,6 +1655,10 @@ async function handleFileOpened(file: DesktopFile): Promise<boolean> {
   const current = documents.find((d) => d.id === activeDocId)!;
   syncTitle(current.title);
   editor.setMarkdown(current.content, { resetHistory: true });
+  // 基线取「编辑器实际载入后的内容」，而不是磁盘原文：
+  // 两者在末尾换行、行尾空白等处会有等价差异。
+  current.savedContent = editor.getMarkdown();
+  current.dirty = false;
   // 重新打开同一路径时也要重新取基线快照，否则会沿用上一次会话的旧基线
   resetSessionBaseline(current.id);
   if (isSourceMode) {
@@ -1574,17 +1693,117 @@ async function handleOpenFile() {
   }
 }
 
-/* ================= 文件夹工作区 / 快速打开 ================= */
-let quickOpenPanel: QuickOpen | null = null;
+/* ================= 文件夹工作区 / 搜索 ================= */
 
-function ensureQuickOpen(): QuickOpen {
-  if (!quickOpenPanel) {
-    quickOpenPanel = new QuickOpen((file) => {
-      void openWorkspaceFile(file.path);
-    });
-    document.body.appendChild(quickOpenPanel.dom);
+function readDocumentMarkdown(doc: StoredDocument): string {
+  if (doc.id !== activeDocId) return doc.content;
+  return isSourceMode ? sourceEditor.value : editor.getMarkdown();
+}
+
+function searchDocument(doc: StoredDocument): SearchDocument {
+  return {
+    id: doc.id,
+    title: doc.title,
+    path: doc.filePath,
+    updatedAt: doc.updatedAt,
+    dirty: doc.dirty,
+    content: readDocumentMarkdown(doc),
+  };
+}
+
+function currentSearchDocument(): SearchDocument | undefined {
+  const doc = documents.find((item) => item.id === activeDocId);
+  if (doc?.filePath && !doc.dirty && workspaceIndex.wasRemoved(doc.filePath)) return undefined;
+  return doc && !isBlankTemporaryDocument(doc) ? searchDocument(doc) : undefined;
+}
+
+function workspaceSearchScope(signal: AbortSignal) {
+  return workspaceIndex.scope(() => {
+    const current = documents.find((doc) => doc.id === activeDocId);
+    const ordered = current ? [current, ...documents.filter((doc) => doc !== current)] : documents;
+    return ordered.filter((doc) => !isBlankTemporaryDocument(doc)).map(searchDocument);
+  }, signal);
+}
+
+async function openSearchDocument(source: SearchDocument, passage?: Passage): Promise<void> {
+  const existing = documents.find((doc) => doc.id === source.id) ??
+    (source.path ? findOpenDocumentByPath(documents, source.path) : undefined);
+  if (source.path && workspaceIndex.wasRemoved(source.path) && !existing?.dirty) {
+    toast("原文件已移除或改名，请重新检索。", "info");
+    return;
   }
-  return quickOpenPanel;
+  if (existing && passage && source.path && !existing.dirty &&
+      locatePassage(readDocumentMarkdown(existing), passage) === null) {
+    if (!await openWorkspaceFile(source.path)) return;
+  } else if (existing) {
+    switchDocument(existing.id);
+    activeFilePath = existing.filePath ?? null;
+    renderFileList();
+  } else if (!source.path || !await openWorkspaceFile(source.path)) {
+    if (!source.path) toast("该文档已移除", "info");
+    return;
+  }
+  if (!passage) return;
+  const current = isSourceMode ? sourceEditor.value : editor.getMarkdown();
+  const offset = locatePassage(current, passage);
+  if (offset === null) {
+    toast("正文已变化，请重新检索以定位原文", "info");
+    return;
+  }
+  const highlightEnd = passageHighlightEnd(current, offset, passage);
+  if (isSourceMode) {
+    sourceEditor.focus();
+    sourceEditor.setSelectionRange(offset, highlightEnd ?? offset);
+    sourceEditor.scrollTop = sourceTopForOffset(current, offset);
+  } else {
+    editor.scrollToMarkdownOffset(offset, highlightEnd);
+  }
+}
+
+assistant = bindAssistant(document.querySelector<HTMLButtonElement>("#btn-ai-assistant")!, {
+  mount: app,
+  getCurrent: currentSearchDocument,
+  getDocuments: workspaceSearchScope,
+  openSettings: () => openSettingsModal("ai", "llm"),
+  openDocument: openSearchDocument,
+  updateDocument: (id, markdown) => {
+    if (id !== activeDocId) return;
+    if (isSourceMode) {
+      sourceEditor.value = markdown;
+      sourceEditor.dispatchEvent(new Event("input", { bubbles: true }));
+    } else {
+      editor.setMarkdown(markdown);
+    }
+  },
+  saveDocument: flushSave,
+});
+
+sidebarSearch = new SidebarSearch(filesContainer, {
+  getFiles: () => {
+    const folderPaths = new Set(workspaceFiles.map((file) => file.path.replace(/\\/g, "/")));
+    const drafts = documents
+      .filter((doc) => !isBlankTemporaryDocument(doc))
+      .filter((doc) => !doc.filePath || !workspaceIndex.wasRemoved(doc.filePath))
+      .filter((doc) => !doc.filePath || !folderPaths.has(doc.filePath.replace(/\\/g, "/")))
+      .map((doc) => ({ name: doc.title, path: doc.filePath ?? doc.id, relativePath: "" }));
+    return [...drafts, ...workspaceFiles];
+  },
+  load: workspaceSearchScope,
+  pick: ({ file, passage }) => {
+    if (passage) {
+      void openSearchDocument(passage.document, passage);
+      return;
+    }
+    const draft = documents.find((doc) => doc.id === file.path);
+    void openSearchDocument(draft ? searchDocument(draft) : { id: file.path, path: file.path, title: file.name, content: "" });
+  },
+});
+
+function focusSidebarSearch(): void {
+  if (document.body.classList.contains("mode-focus")) btnFocusMode.click();
+  setSidebarExpanded(true);
+  document.querySelector<HTMLElement>('.ty-sidebar-tab[data-tab="files"]')?.click();
+  sidebarSearch?.focus();
 }
 
 function updateWorkspaceBar(): void {
@@ -1599,12 +1818,17 @@ function updateWorkspaceBar(): void {
 
 function applyWorkspace(workspace: FolderWorkspace | null): void {
   if (!workspace) return;
+  workspaceRefreshId++;
+  if (workspace.root !== workspaceRoot) changedWorkspacePaths.clear();
   workspaceRoot = workspace.root;
   workspaceFiles = workspace.files;
+  const updated = workspaceIndex.update(workspace.root, workspaceFiles, [...changedWorkspacePaths]);
+  changedWorkspacePaths.clear();
+  watchOpenWorkspace(workspace.root);
   updateWorkspaceBar();
-  ensureQuickOpen().setFiles(workspaceFiles);
   renderFileList();
   rememberLastFolder(workspace.root);
+  if (updated) assistant?.sync(true);
 }
 
 async function handleOpenFolder(): Promise<void> {
@@ -1619,18 +1843,18 @@ async function handleOpenFolder(): Promise<void> {
   }
 }
 
-async function openWorkspaceFile(path: string): Promise<void> {
+async function openWorkspaceFile(path: string): Promise<boolean> {
   const api = getDesktopAPI();
-  if (!api?.readFile) return;
-  const file = await api.readFile(path);
-  if (file) {
-    const opened = await handleFileOpened(file);
-    // 用户在「覆盖未保存修改」的询问里选了取消
-    if (!opened) return;
-    activeFilePath = path;
-    renderFileList();
-    rememberRecentFile(file.path, extractFileName(file.path));
+  if (!api?.readFile) return false;
+  const file = await api.readFile(path).catch(() => null);
+  if (!file) {
+    toast("无法读取该文件，请刷新工作区", "error");
+    return false;
   }
+  if (!await handleFileOpened(file)) return false;
+  activeFilePath = path;
+  renderFileList();
+  return true;
 }
 
 /* ================= 拖入文件打开 ================= */
@@ -1830,7 +2054,7 @@ async function parsePdfWithMineru(pdfPath: string): Promise<void> {
         title: decision.action === "need-cloud-key" ? "未配置 API Key" : "解析环境未就绪",
         confirmLabel: "前往设置",
       });
-      if (goSettings) openSettingsModal();
+      if (goSettings) openSettingsModal("ai", "pdf");
       return;
     }
 
@@ -1984,7 +2208,7 @@ async function handleMineruFailure(
         confirmLabel: "前往设置",
       })
     ) {
-      openSettingsModal();
+      openSettingsModal("ai", "pdf");
     }
     return;
   }
@@ -2064,6 +2288,17 @@ async function runExternalChangePass(
       continue;
     }
 
+    // mtime/size 只是廉价的触发条件，不能作为最终判据：
+    // Windows 上写入后立刻 stat 可能拿到尚未刷新的元数据，
+    // 导致把自己刚保存的文件误判为"外部修改"。
+    // 这里读一次磁盘内容，与编辑器里的内容按同样规则归一化后比较；
+    // 一致就说明只是元数据抖动，直接刷新基线，不打扰用户。
+    const diskContent = await api.readFile?.(tracked.path);
+    if (diskContent && !doc.dirty && sameMarkdown(doc.content, diskContent.content)) {
+      trackedFiles.set(docId, markLocalWrite(tracked, stat));
+      continue;
+    }
+
     let reload = false;
     externalChangePrompting.add(docId);
     try {
@@ -2099,11 +2334,12 @@ async function runExternalChangePass(
 }
 
 async function handleCreateWorkspaceFile(): Promise<void> {
-  if (!workspaceRoot) return;
-  const name = await promptDialog("新建文档名称", "未命名.md", { title: "新建文档" });
-  if (name === null) return;
-  const existing = workspaceFiles.map((f) => f.name);
-  const result = await createMarkdownFile(workspaceRoot, name, existing);
+  const root = workspaceRoot;
+  if (!root) return;
+  const name = await promptDialog("新建文档名称", "新建文档.md", { title: "新建文档" });
+  if (name === null || workspaceRoot !== root) return;
+  const existing = workspaceFiles.filter((file) => !file.relativePath.includes("/")).map((file) => file.name);
+  const result = await createMarkdownFile(root, name, existing);
   if (!result.ok || !result.path) {
     await alertDialog(`新建失败：${result.error ?? "未知错误"}`, "新建失败");
     return;
@@ -2124,27 +2360,32 @@ async function renameWorkspaceFile(file: FlatFile): Promise<void> {
   }
 
   const target = normalizeMarkdownFileName(trimmed);
-  if (workspaceFiles.some((f) => f.path !== file.path && f.name === target)) {
+  if (target === file.name) return;
+  const parent = dirname(file.path);
+  const nameKey = (name: string) => /^(?:[a-z]:|\/\/)/i.test(parent) ? name.toLowerCase() : name;
+  if (workspaceFiles.some((f) => f.path !== file.path && dirname(f.path) === parent && nameKey(f.name) === nameKey(target))) {
     await alertDialog("同名文件已存在", "重命名失败");
     return;
   }
 
-  const toPath = joinPath(workspaceRoot, target);
+  const toPath = joinPath(parent, target);
   const result = await renamePath(file.path, toPath);
   if (!result.ok) {
     await alertDialog(`重命名失败：${result.error ?? "未知错误"}`, "重命名失败");
     return;
   }
 
-  const doc = documents.find((d) => d.filePath === file.path);
+  const doc = findOpenDocumentByPath(documents, file.path);
   if (doc) {
-    documents = markDocumentSaved(documents, doc.id, toPath);
     doc.title = target;
+    doc.filePath = result.path ?? toPath;
+    tabState = updateTabTitle(tabState, doc.id, doc.title, doc.dirty);
     if (doc.id === activeDocId) syncTitle(target);
   }
-  if (activeFilePath === file.path) activeFilePath = toPath;
+  if (doc?.id === activeDocId || activeFilePath === file.path) activeFilePath = result.path ?? toPath;
 
   await refreshWorkspace();
+  renderTabs();
   renderFileList();
   flushSave();
 }
@@ -2163,14 +2404,15 @@ async function deleteWorkspaceFile(file: FlatFile): Promise<void> {
     return;
   }
 
-  const doc = documents.find((d) => d.filePath === file.path);
+  const doc = findOpenDocumentByPath(documents, file.path);
   if (doc) {
     documents = documents.filter((d) => d.id !== doc.id);
     tabState = closeTab(tabState, doc.id);
-    if (activeDocId === doc.id && documents.length > 0) {
-      activeDocId = documents[0].id;
-      syncTitle(documents[0].title);
-      editor.setMarkdown(documents[0].content, { resetHistory: true });
+    if (activeDocId === doc.id) {
+      const next = documents.find((d) => d.id === tabState.activeTabId) ?? documents[0];
+      activeFilePath = next?.filePath ?? null;
+      if (next) switchDocument(next.id);
+      else openBlankDocument(true);
     }
   }
   if (activeFilePath === file.path) activeFilePath = null;
@@ -2181,37 +2423,59 @@ async function deleteWorkspaceFile(file: FlatFile): Promise<void> {
   flushSave();
 }
 
-async function refreshWorkspace(): Promise<void> {
-  if (!workspaceRoot) return;
-  const workspace = await refreshFolderWorkspace(workspaceRoot);
-  if (workspace) {
+async function refreshWorkspace(changes: readonly string[] = []): Promise<void> {
+  const root = workspaceRoot;
+  if (!root) return;
+  for (const path of changes) changedWorkspacePaths.add(path);
+  const request = ++workspaceRefreshId;
+  const workspace = await refreshFolderWorkspace(root).catch(() => null);
+  if (workspace && request === workspaceRefreshId && workspaceRoot === root) {
     applyWorkspace(workspace);
   }
 }
 
-btnOpenFolder.addEventListener("click", () => void handleOpenFolder());
-btnQuickOpen.addEventListener("click", () => {
-  const panel = ensureQuickOpen();
-  if (panel.isOpen()) panel.close();
-  else panel.open();
+function startWorkspacePolling(root: string): void {
+  if (workspaceRoot !== root || workspacePolling) return;
+  workspacePolling = setInterval(() => void refreshWorkspace(), 5_000);
+}
+
+function watchOpenWorkspace(root: string | null): void {
+  if (watchedWorkspaceRoot === root) return;
+  watchedWorkspaceRoot = root;
+  clearInterval(workspacePolling);
+  workspacePolling = undefined;
+  const api = getDesktopAPI();
+  void api?.watchWorkspace?.(root).then((watching) => {
+    if (!watching && root) startWorkspacePolling(root);
+  }).catch(() => {
+    if (root) startWorkspacePolling(root);
+  });
+}
+
+getDesktopAPI()?.onWorkspaceChanged?.((change) => {
+  if (change.root !== workspaceRoot) return;
+  if (change.stopped) startWorkspacePolling(change.root);
+  void refreshWorkspace(change.paths);
 });
+
 btnRefreshFolder.addEventListener("click", () => void refreshWorkspace());
 btnNewWorkspaceFile.addEventListener("click", () => void handleCreateWorkspaceFile());
 btnCloseFolder.addEventListener("click", () => {
+  workspaceRefreshId++;
   workspaceRoot = null;
   workspaceFiles = [];
-  ensureQuickOpen().setFiles([]);
+  changedWorkspacePaths.clear();
+  workspaceIndex.update(null, []);
+  watchOpenWorkspace(null);
   rememberLastFolder(null);
+  assistant?.sync(true);
   updateWorkspaceBar();
   renderFileList();
 });
 updateWorkspaceBar();
+if (workspaceRoot) void refreshWorkspace();
 
 // 打开本地 Markdown 文件
-btnOpenFile.addEventListener("click", () => {
-  void handleOpenFile();
-});
-
 localFileInput.addEventListener("change", (e) => {
   const target = e.target as HTMLInputElement;
   const file = target.files?.[0];
@@ -2231,23 +2495,23 @@ localFileInput.addEventListener("change", (e) => {
 });
 
 // 侧边栏折叠切换
-btnToggleSidebar.addEventListener("click", () => {
-  sidebar.classList.toggle("collapsed");
-});
+function setSidebarExpanded(expanded: boolean): void {
+  sidebar.classList.toggle("collapsed", !expanded);
+  btnToggleSidebar.setAttribute("aria-expanded", String(expanded));
+  sidebarSearch?.setVisible(expanded && !filesContainer.hidden);
+}
+const toggleSidebar = () => setSidebarExpanded(sidebar.classList.contains("collapsed"));
+btnToggleSidebar.addEventListener("click", toggleSidebar);
 
 // 侧边栏 Tab 切换 (大纲 vs 文件)
 document.querySelectorAll(".ty-sidebar-tab").forEach((tab) => {
   tab.addEventListener("click", () => {
     document.querySelectorAll(".ty-sidebar-tab").forEach((t) => t.classList.remove("active"));
     tab.classList.add("active");
-    const target = tab.getAttribute("data-tab");
-    if (target === "outline") {
-      outlineContainer.style.display = "block";
-      document.getElementById("files-container")!.style.display = "none";
-    } else {
-      outlineContainer.style.display = "none";
-      document.getElementById("files-container")!.style.display = "block";
-    }
+    const files = tab.getAttribute("data-tab") === "files";
+    outlineContainer.hidden = files;
+    filesContainer.hidden = !files;
+    sidebarSearch?.setVisible(files && !sidebar.classList.contains("collapsed"));
   });
 });
 
@@ -2636,6 +2900,58 @@ async function saveImageWithDialog(src: string, suggestedName: string): Promise<
 /** 图片附件的目录名（与笔记同级） */
 const IMAGE_ATTACHMENT_DIR = "attachments";
 
+/** 读取文本文件供 UML 预览使用（无桌面 API 时返回 null） */
+async function readTextFileForPreview(path: string): Promise<string | null> {
+  const api = getDesktopAPI();
+  if (!api?.readFile) return null;
+  try {
+    const file = await api.readFile(path);
+    return file?.content ?? null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * 打开 UML 图形编辑器。
+ *
+ * 编辑结果写回同一个 `.uml.json` 文件；保存后刷新 Markdown 预览。
+ * 文件不存在时以空白画布开始（用于"新建图形"）。
+ */
+async function openUmlEditorFor(path: string): Promise<void> {
+  const api = getDesktopAPI();
+  if (!api) {
+    await alertDialog("图形编辑需要桌面版。", "仅桌面版可用");
+    return;
+  }
+
+  let initialJson: string | null = null;
+  if (path) {
+    try {
+      const file = await api.readFile?.(path);
+      initialJson = file?.content ?? null;
+    } catch {
+      initialJson = null;
+    }
+  }
+
+  openUmlEditor({
+    initialJson,
+    dark: document.body.classList.contains("theme-night"),
+    onSave: async (json) => {
+      const result = await api.writeFile?.({ path, content: json });
+      if (!result?.path) {
+        await alertDialog(`保存失败：无法写入\n\n${path}`, "保存失败");
+        return false;
+      }
+      toast(`已保存图形：${extractFileName(path)}`, "success");
+      // 刷新编辑器里的 UML 预览
+      editor.refreshImageViews();
+      return true;
+    },
+  });
+}
+
 /**
  * 把图片放到文档同级的 attachments/ 下，返回写进 Markdown 的相对路径。
  *
@@ -2681,6 +2997,76 @@ function handleInsertMathBlock() {
  * 目前把图片读成 data URL 内联进 Markdown——和拖入 / 粘贴图片的行为一致，
  * 至少保证这条菜单不是空壳。复制到附件目录见 README 的后续计划。
  */
+/**
+ * 新建一张 UML 图形并插入到文档。
+ *
+ * 流程：确认文档已保存 → 生成 diagrams/ 下的 .uml.json → 打开编辑器 →
+ * 保存后把引用写进 Markdown。
+ */
+async function handleInsertUml(): Promise<void> {
+  if (isSourceMode) toggleSourceMode();
+
+  const doc = documents.find((d) => d.id === activeDocId);
+  if (!doc?.filePath) {
+    await alertDialog(
+      "请先保存当前文档，UML 图形需要一个存放位置。\n\n图形会保存到文档同级的 diagrams/ 目录。",
+      "需要先保存文档"
+    );
+    return;
+  }
+
+  const api = getDesktopAPI();
+  if (!api?.writeFile) {
+    await alertDialog("UML 图形需要桌面版。", "仅桌面版可用");
+    return;
+  }
+
+  const name = await promptDialog("图形名称", "diagram", {
+    title: "新建 UML 图形",
+    confirmLabel: "创建并编辑",
+  });
+  if (name === null) return;
+
+  const safe = name.trim().replace(/[\\/:*?"<>|]/g, "-").replace(/\.uml\.json$/i, "") || "diagram";
+  const dir = joinPath(dirname(doc.filePath), "diagrams");
+  const targetPath = joinPath(dir, `${safe}.uml.json`);
+
+  // 先落一个空白图形文件，编辑器打开后即可直接编辑
+  const blank = serializeUMLDocument(createEmptyDocument(1000, 700));
+  const written = await api.writeFile({ path: targetPath, content: blank });
+  if (!written?.path) {
+    await alertDialog(`无法创建图形文件：\n\n${targetPath}`, "创建失败");
+    return;
+  }
+
+  const relative = `diagrams/${safe}.uml.json`;
+
+  // 打开编辑器；保存后刷新预览，取消则询问是否保留引用
+  openUmlEditor({
+    initialJson: blank,
+    dark: document.body.classList.contains("theme-night"),
+    onSave: async (json) => {
+      const result = await api.writeFile?.({ path: targetPath, content: json });
+      if (!result?.path) {
+        await alertDialog(`保存失败：无法写入\n\n${targetPath}`, "保存失败");
+        return false;
+      }
+      insertUmlReference(relative, safe);
+      toast(`已插入图形引用：${safe}`, "success");
+      return true;
+    },
+    onCancel: () => {
+      // 取消时文件已创建，仍插入引用，避免留下孤儿文件
+      insertUmlReference(relative, safe);
+    },
+  });
+}
+
+/** 在光标处插入 UML 图形引用 */
+function insertUmlReference(relativePath: string, alt: string): void {
+  editor.insertImage(relativePath, alt);
+}
+
 function handleInsertImage() {
   if (isSourceMode) toggleSourceMode();
   pickLocalImage((file) => {
@@ -2718,96 +3104,40 @@ function prepareContentForDisk(content: string): string {
   return ensureFinalNewline(withEnding, settings.finalNewline);
 }
 
-async function handleSave() {
-  if (isSourceMode) {
-    const doc = documents.find((d) => d.id === activeDocId);
-    if (doc && doc.content !== sourceEditor.value) {
-      doc.content = sourceEditor.value;
-      doc.dirty = true;
-      doc.updatedAt = Date.now();
-      scheduleSave();
-    }
-  }
-
-  const api = getDesktopAPI();
-  if (api) {
-    const currentDoc = documents.find((d) => d.id === activeDocId);
-    if (!currentDoc) return;
-
-    // 已有路径时统一走带历史副本与状态反馈的保存流程
-    if (currentDoc.filePath) {
-      await runManualSave();
-      return;
-    }
-
-    showSaveStatus("保存中…", "saving");
-    const rawContent = isSourceMode ? sourceEditor.value : editor.getMarkdown();
-    const content = prepareContentForDisk(rawContent);
-    const suggestedName = suggestedSaveName(documents, activeDocId);
-    const result = await api.saveFile({ content, suggestedName });
-
-    if (result && result.path) {
-      documents = markDocumentSaved(documents, currentDoc.id, result.path);
-      const fileName = extractFileName(result.path);
-      const doc = documents.find((d) => d.id === currentDoc.id);
-      if (doc && (!currentDoc.filePath || doc.title !== fileName)) {
-        doc.title = fileName;
-      }
-      syncTitle(doc ? doc.title : currentDoc.title);
-      renderFileList();
-      flushSave();
-      await refreshTrackedFile(currentDoc.id, result.path);
-      showSaveStatus("已保存", "saved");
-    } else {
-      showSaveStatus("已取消", "idle");
-    }
-  } else {
-    downloadMarkdown();
-  }
+async function handleSave(): Promise<void> {
+  const doc = documents.find((item) => item.id === activeDocId);
+  if (!doc) return;
+  if (!getDesktopAPI()) downloadMarkdown();
+  else if (doc.filePath) await runManualSave();
+  else await saveDocumentAs(doc.id);
 }
 
-async function handleSaveAs() {
-  if (isSourceMode) {
-    const doc = documents.find((d) => d.id === activeDocId);
-    if (doc && doc.content !== sourceEditor.value) {
-      doc.content = sourceEditor.value;
-      doc.dirty = true;
-      doc.updatedAt = Date.now();
-      scheduleSave();
-    }
-  }
-
+async function saveDocumentAs(docId: string): Promise<boolean> {
   const api = getDesktopAPI();
-  if (api) {
-    const currentDoc = documents.find((d) => d.id === activeDocId);
-    if (!currentDoc) return;
-    const content = prepareContentForDisk(
-      isSourceMode ? sourceEditor.value : editor.getMarkdown()
-    );
-    const suggestedName = suggestedSaveName(documents, activeDocId);
-
-    showSaveStatus("保存中…", "saving");
-    const result = await api.saveFile({ content, suggestedName });
-
-    if (result && result.path) {
-      documents = markDocumentSaved(documents, currentDoc.id, result.path);
-      const fileName = extractFileName(result.path);
-      const doc = documents.find((d) => d.id === currentDoc.id);
-      if (doc && doc.title !== fileName) {
-        doc.title = fileName;
-      }
-      syncTitle(doc ? doc.title : currentDoc.title);
-      renderFileList();
-      flushSave();
-      await refreshTrackedFile(currentDoc.id, result.path);
-      showSaveStatus("已保存", "saved");
-    } else {
-      // 用户取消了文件对话框
-      showSaveStatus("已取消", "idle");
-    }
-  } else {
-    downloadMarkdown();
+  const doc = documents.find((item) => item.id === docId);
+  if (!api || !doc) return false;
+  const markdown = readDocumentMarkdown(doc);
+  showSaveStatus("保存中…", "saving");
+  const result = await api.saveFile({
+    content: prepareContentForDisk(markdown),
+    suggestedName: suggestedSaveName(documents, docId),
+    ...(!doc.filePath && isNewDocumentTitle(doc.title) ? {
+      uniqueSuggestedName: true,
+      defaultDirectory: workspaceRoot ?? undefined,
+    } : {}),
+  });
+  if (!result?.path) {
+    showSaveStatus("已取消", "idle");
+    return false;
   }
+  await applyDiskSave(docId, result.path, markdown, extractFileName(result.path));
+  showSaveStatus("已保存", "saved");
+  return true;
+}
+
+async function handleSaveAs(): Promise<void> {
+  if (getDesktopAPI()) await saveDocumentAs(activeDocId);
+  else downloadMarkdown();
 }
 
 window.addEventListener("keydown", (e) => {
@@ -2817,12 +3147,10 @@ window.addEventListener("keydown", (e) => {
     openSettingsModal();
     return;
   }
-  // 快速打开 (Ctrl+P)
-  if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === "p") {
+  // 侧栏搜索，保留原来的 Ctrl+P 入口
+  if (!e.isComposing && (e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && /^(k|p)$/i.test(e.key)) {
     e.preventDefault();
-    const panel = ensureQuickOpen();
-    if (panel.isOpen()) panel.close();
-    else panel.open();
+    focusSidebarSearch();
     return;
   }
   // 打开文件夹 (Ctrl+Shift+O)
@@ -3036,13 +3364,6 @@ function loadPdfOptions(): PdfOptions {
     return DEFAULT_PDF_OPTIONS;
   }
 }
-
-const DEFAULT_MINERU_SETTINGS: MineruSettings & { cloudUploadConfirmed: boolean } = {
-  mode: "local",
-  cloud: { endpoint: "", hasApiKey: false, keySource: "none" },
-  location: { ...DEFAULT_OUTPUT_LOCATION },
-  cloudUploadConfirmed: false,
-};
 
 /** MinerU 设置的本地存档（密钥本身不在这里，走 safeStorage） */
 function loadMineruSettings(): MineruSettings {
@@ -3283,7 +3604,8 @@ function applySettings(settings: MarkWeaveSettings) {
  * 偏好设置面板 (Settings Modal)
  * 提供分类清晰的多 Tab 导航与丰富的图表、排版、主题、导出设置
  */
-function openSettingsModal() {
+function openSettingsModal(initialTab = "charts", aiPart = "llm") {
+  if (document.getElementById("settings-modal-overlay")) return;
   const currentSettings = loadSettings();
 
   const modalOverlay = document.createElement("div");
@@ -3308,10 +3630,11 @@ function openSettingsModal() {
         <button class="ty-settings-tab-btn" data-tab="editor">字体排版</button>
         <button class="ty-settings-tab-btn" data-tab="appearance">外观主题</button>
         <button class="ty-settings-tab-btn" data-tab="storage">存储与导出</button>
+        <button class="ty-settings-tab-btn" data-tab="ai">AI 设置</button>
         <button class="ty-settings-tab-btn" data-tab="about">关于系统</button>
       </div>
 
-      <div class="ty-modal-body" style="overflow-y: auto; max-height: 56vh; padding-right: 6px;">
+      <div class="ty-modal-body ty-settings-body">
         <!-- Tab 1: 图表设置 -->
         <div class="ty-settings-panel active" id="tab-panel-charts">
           <div class="ty-settings-section-title">Mermaid 图表默认预览模式</div>
@@ -3718,102 +4041,6 @@ function openSettingsModal() {
 
         <!-- Tab 4: 存储与导出 -->
         <div class="ty-settings-panel" id="tab-panel-storage">
-          <div class="ty-settings-section-title">PDF 解析 (MinerU)</div>
-
-          <div class="ty-settings-row">
-            <div class="ty-settings-info">
-              <span class="ty-settings-label">默认解析模式</span>
-              <span class="ty-settings-desc">本地无需网络与费用；云端需要 API Key，速度更快</span>
-            </div>
-            <select class="ty-settings-select" id="setting-select-mineru-mode" aria-label="默认解析模式">
-              <option value="local" ${currentSettings.mineru.mode === "local" ? "selected" : ""}>本地解析</option>
-              <option value="cloud" ${currentSettings.mineru.mode === "cloud" ? "selected" : ""}>云端 API</option>
-            </select>
-          </div>
-
-          <div class="ty-settings-row">
-            <div class="ty-settings-info">
-              <span class="ty-settings-label">本地环境状态</span>
-              <span class="ty-settings-desc">首次使用需安装 MinerU 并下载模型</span>
-            </div>
-            <div class="ty-settings-inline">
-              <span class="ty-mineru-status" id="mineru-local-status" aria-live="polite">检查中…</span>
-              <button class="ty-settings-action" id="btn-mineru-detect">重新检测</button>
-            </div>
-          </div>
-
-          <div class="ty-settings-row">
-            <div class="ty-settings-info">
-              <span class="ty-settings-label">云端 API Key</span>
-              <span class="ty-settings-desc">密钥加密保存在本机，不会写入文档或配置</span>
-            </div>
-            <div class="ty-settings-inline">
-              <span class="ty-mineru-status" id="mineru-key-status" aria-live="polite">未配置</span>
-              <input class="ty-settings-input" type="password" id="setting-input-mineru-key"
-                placeholder="粘贴 API Key" aria-label="MinerU 云端 API Key" autocomplete="off" />
-              <button class="ty-settings-action" id="btn-mineru-save-key">保存</button>
-              <button class="ty-settings-action" id="btn-mineru-test-key">测试连接</button>
-              <button class="ty-settings-action" id="btn-mineru-clear-key">清除</button>
-            </div>
-          </div>
-
-          <div class="ty-settings-section-title" style="margin-top: 18px;">解析结果存放位置</div>
-
-          <div class="ty-settings-row">
-            <div class="ty-settings-info">
-              <span class="ty-settings-label">保存位置</span>
-              <span class="ty-settings-desc">解析完成后自动保存，不打断当前操作</span>
-            </div>
-            <select class="ty-settings-select" id="setting-select-mineru-location" aria-label="解析结果保存位置">
-              ${(["same-as-pdf", "fixed-folder", "same-as-note", "subfolder-of-note"] as OutputLocationMode[])
-                .map(
-                  (mode) =>
-                    `<option value="${mode}" ${
-                      currentSettings.mineru.location.mode === mode ? "selected" : ""
-                    }>${LOCATION_MODE_LABELS[mode]}</option>`
-                )
-                .join("")}
-            </select>
-          </div>
-
-          <div class="ty-settings-row" id="row-mineru-fixed" style="display: ${
-            currentSettings.mineru.location.mode === "fixed-folder" ? "flex" : "none"
-          };">
-            <div class="ty-settings-info">
-              <span class="ty-settings-label">固定文件夹</span>
-              <span class="ty-settings-desc">所有解析结果都保存到这里</span>
-            </div>
-            <div class="ty-settings-inline">
-              <input class="ty-settings-input ty-settings-input-wide" type="text" id="setting-input-mineru-folder"
-                placeholder="D:/parsed" aria-label="固定文件夹"
-                value="${currentSettings.mineru.location.fixedFolder.replace(/"/g, "&quot;")}" />
-              <button class="ty-settings-action" id="btn-mineru-folder">选择…</button>
-            </div>
-          </div>
-
-          <div class="ty-settings-row" id="row-mineru-subfolder" style="display: ${
-            currentSettings.mineru.location.mode === "subfolder-of-note" ? "flex" : "none"
-          };">
-            <div class="ty-settings-info">
-              <span class="ty-settings-label">子文件夹名称</span>
-              <span class="ty-settings-desc">在笔记所在目录下创建的子目录</span>
-            </div>
-            <input class="ty-settings-input" type="text" id="setting-input-mineru-subfolder"
-              aria-label="子文件夹名称"
-              value="${currentSettings.mineru.location.subfolderName.replace(/"/g, "&quot;")}" />
-          </div>
-
-          <div class="ty-settings-row">
-            <div class="ty-settings-info">
-              <span class="ty-settings-label">每次解析后询问保存位置</span>
-              <span class="ty-settings-desc">开启后每次解析完成都会弹出保存对话框</span>
-            </div>
-            <label class="ty-settings-toggle">
-              <input type="checkbox" id="setting-toggle-mineru-ask" ${currentSettings.mineru.location.askEachTime ? "checked" : ""} aria-label="每次解析后询问保存位置" />
-              <span class="ty-toggle-slider"></span>
-            </label>
-          </div>
-
           <div class="ty-settings-section-title" style="margin-top: 18px;">自动保存</div>
           <div class="ty-settings-row">
             <div class="ty-settings-info">
@@ -3928,6 +4155,116 @@ function openSettingsModal() {
         </div>
 
         <!-- Tab 5: 关于系统 -->
+        <div class="ty-settings-panel" id="tab-panel-ai">
+          <details class="mw-ai-preference" data-ai-part="llm" open>
+            <summary>语言模型</summary>
+            <div id="setting-llm" class="mw-ai-preference-body"></div>
+          </details>
+          <details class="mw-ai-preference" data-ai-part="embedding">
+            <summary>语义检索 · 嵌入模型</summary>
+            <div id="setting-embedding" class="mw-ai-preference-body"></div>
+          </details>
+          <details class="mw-ai-preference" data-ai-part="pdf">
+            <summary>PDF 解析（MinerU）</summary>
+            <div class="mw-ai-preference-body">
+          <div class="ty-settings-row">
+            <div class="ty-settings-info">
+              <span class="ty-settings-label">默认解析模式</span>
+              <span class="ty-settings-desc">本地无需网络与费用；云端需要 API Key，速度更快</span>
+            </div>
+            <select class="ty-settings-select" id="setting-select-mineru-mode" aria-label="默认解析模式">
+              <option value="local" ${currentSettings.mineru.mode === "local" ? "selected" : ""}>本地解析</option>
+              <option value="cloud" ${currentSettings.mineru.mode === "cloud" ? "selected" : ""}>云端 API</option>
+            </select>
+          </div>
+
+          <div class="ty-settings-row">
+            <div class="ty-settings-info">
+              <span class="ty-settings-label">本地环境状态</span>
+              <span class="ty-settings-desc">首次使用需安装 MinerU 并下载模型</span>
+            </div>
+            <div class="ty-settings-inline">
+              <span class="ty-mineru-status" id="mineru-local-status" aria-live="polite">检查中…</span>
+              <button class="ty-settings-action" id="btn-mineru-detect">重新检测</button>
+            </div>
+          </div>
+
+          <div class="ty-settings-row">
+            <div class="ty-settings-info">
+              <span class="ty-settings-label">云端 API Key</span>
+              <span class="ty-settings-desc">密钥加密保存在本机，不会写入文档或配置</span>
+            </div>
+            <div class="ty-settings-inline">
+              <span class="ty-mineru-status" id="mineru-key-status" aria-live="polite">未配置</span>
+              <input class="ty-settings-input" type="password" id="setting-input-mineru-key"
+                placeholder="粘贴 API Key" aria-label="MinerU 云端 API Key" autocomplete="off" />
+              <button class="ty-settings-action" id="btn-mineru-save-key">保存</button>
+              <button class="ty-settings-action" id="btn-mineru-test-key">测试连接</button>
+              <button class="ty-settings-action" id="btn-mineru-clear-key">清除</button>
+            </div>
+          </div>
+
+          <div class="ty-settings-section-title" style="margin-top: 18px;">解析结果存放位置</div>
+
+          <div class="ty-settings-row">
+            <div class="ty-settings-info">
+              <span class="ty-settings-label">保存位置</span>
+              <span class="ty-settings-desc">解析完成后自动保存，不打断当前操作</span>
+            </div>
+            <select class="ty-settings-select" id="setting-select-mineru-location" aria-label="解析结果保存位置">
+              ${(["same-as-pdf", "fixed-folder", "same-as-note", "subfolder-of-note"] as OutputLocationMode[])
+                .map(
+                  (mode) =>
+                    `<option value="${mode}" ${
+                      currentSettings.mineru.location.mode === mode ? "selected" : ""
+                    }>${LOCATION_MODE_LABELS[mode]}</option>`
+                )
+                .join("")}
+            </select>
+          </div>
+
+          <div class="ty-settings-row" id="row-mineru-fixed" style="display: ${
+            currentSettings.mineru.location.mode === "fixed-folder" ? "flex" : "none"
+          };">
+            <div class="ty-settings-info">
+              <span class="ty-settings-label">固定文件夹</span>
+              <span class="ty-settings-desc">所有解析结果都保存到这里</span>
+            </div>
+            <div class="ty-settings-inline">
+              <input class="ty-settings-input ty-settings-input-wide" type="text" id="setting-input-mineru-folder"
+                placeholder="D:/parsed" aria-label="固定文件夹"
+                value="${currentSettings.mineru.location.fixedFolder.replace(/"/g, "&quot;")}" />
+              <button class="ty-settings-action" id="btn-mineru-folder">选择…</button>
+            </div>
+          </div>
+
+          <div class="ty-settings-row" id="row-mineru-subfolder" style="display: ${
+            currentSettings.mineru.location.mode === "subfolder-of-note" ? "flex" : "none"
+          };">
+            <div class="ty-settings-info">
+              <span class="ty-settings-label">子文件夹名称</span>
+              <span class="ty-settings-desc">在笔记所在目录下创建的子目录</span>
+            </div>
+            <input class="ty-settings-input" type="text" id="setting-input-mineru-subfolder"
+              aria-label="子文件夹名称"
+              value="${currentSettings.mineru.location.subfolderName.replace(/"/g, "&quot;")}" />
+          </div>
+
+          <div class="ty-settings-row">
+            <div class="ty-settings-info">
+              <span class="ty-settings-label">每次解析后询问保存位置</span>
+              <span class="ty-settings-desc">开启后每次解析完成都会弹出保存对话框</span>
+            </div>
+            <label class="ty-settings-toggle">
+              <input type="checkbox" id="setting-toggle-mineru-ask" ${currentSettings.mineru.location.askEachTime ? "checked" : ""} aria-label="每次解析后询问保存位置" />
+              <span class="ty-toggle-slider"></span>
+            </label>
+          </div>
+
+            </div>
+          </details>
+        </div>
+
         <div class="ty-settings-panel" id="tab-panel-about">
           <div style="text-align: center; padding: 18px 0 10px;">
             <h2 style="font-size: 22px; font-weight: 700; color: var(--text-color); margin-bottom: 4px;">MarkWeave</h2>
@@ -3970,13 +4307,42 @@ function openSettingsModal() {
   // Tab 切换交互
   const tabBtns = modalOverlay.querySelectorAll<HTMLButtonElement>(".ty-settings-tab-btn");
   const tabPanels = modalOverlay.querySelectorAll<HTMLElement>(".ty-settings-panel");
-  tabBtns.forEach((btn) => {
-    btn.addEventListener("click", () => {
-      const targetTab = btn.getAttribute("data-tab");
-      tabBtns.forEach((b) => b.classList.toggle("active", b === btn));
-      tabPanels.forEach((p) => p.classList.toggle("active", p.id === `tab-panel-${targetTab}`));
+  type AiBinding = { validate: () => boolean; save: () => Promise<boolean>; destroy: () => void };
+  let aiBindings: Promise<AiBinding[]> | undefined;
+  function loadAiSettings(): Promise<AiBinding[]> {
+    return aiBindings ??= (async () => {
+      const [llm, embedding] = await Promise.all([
+        import("./ai/qoder/model-settings"), import("./ai/qoder/embedding-preferences"),
+      ]);
+      if (!modalOverlay.isConnected) return [];
+      const modelHost = modalOverlay.querySelector<HTMLElement>("#setting-llm")!;
+      modelHost.innerHTML = llm.modelSettingsMarkup();
+      const bindings = await Promise.all([
+        llm.bindModelSettings(modelHost),
+        embedding.bindEmbeddingSettings(modalOverlay.querySelector<HTMLElement>("#setting-embedding")!),
+      ]);
+      if (!modalOverlay.isConnected) bindings.forEach((binding) => binding.destroy());
+      return bindings;
+    })();
+  }
+  function switchTab(target: string): void {
+    if (!modalOverlay.querySelector(`.ty-settings-tab-btn.active[data-tab="${target}"]`)) {
+      modalOverlay.querySelector<HTMLElement>(".ty-settings-body")!.scrollTop = 0;
+    }
+    tabBtns.forEach((button) => {
+      const active = button.dataset.tab === target;
+      button.classList.toggle("active", active);
+      button.setAttribute("aria-selected", String(active));
     });
-  });
+    tabPanels.forEach((panel) => panel.classList.toggle("active", panel.id === `tab-panel-${target}`));
+    if (target === "ai") void loadAiSettings().catch(() => {
+      modalOverlay.querySelector("#setting-llm")!.textContent = "无法加载模型设置。";
+    });
+  }
+  tabBtns.forEach((button) => button.addEventListener("click", () => switchTab(button.dataset.tab!)));
+  switchTab(initialTab);
+  if (initialTab === "ai") modalOverlay.querySelectorAll<HTMLDetailsElement>("[data-ai-part]")
+    .forEach((section) => { section.open = section.dataset.aiPart === aiPart; });
 
   const cardCustom = modalOverlay.querySelector("#setting-card-custom") as HTMLElement;
   const cardStandard = modalOverlay.querySelector("#setting-card-standard") as HTMLElement;
@@ -4004,6 +4370,7 @@ function openSettingsModal() {
   // 有没有动过设置：Esc / 点遮罩这类"直接丢弃"的关闭方式要提醒一句，
   // 否则用户改了半天以为已经生效。
   let settingsDirty = false;
+  let savingSettings = false;
   const markSettingsDirty = () => {
     settingsDirty = true;
   };
@@ -4017,6 +4384,7 @@ function openSettingsModal() {
   });
 
   const closeModal = () => {
+    void aiBindings?.then((bindings) => bindings.forEach((binding) => binding.destroy())).catch(() => {});
     tooltipController.destroy();
     modalOverlay.remove();
     document.removeEventListener("keydown", onDialogKeyDown, true);
@@ -4025,6 +4393,7 @@ function openSettingsModal() {
 
   /** 有未保存改动时先确认，避免静默丢弃 */
   const requestClose = async () => {
+    if (savingSettings) return;
     if (!settingsDirty) {
       closeModal();
       return;
@@ -4040,6 +4409,7 @@ function openSettingsModal() {
 
   /** Esc 关闭 + Tab 焦点循环，避免焦点跑出弹窗 */
   const onDialogKeyDown = (event: KeyboardEvent) => {
+    if (Array.from(document.querySelectorAll(".ty-modal-overlay")).at(-1) !== modalOverlay) return;
     if (event.key === "Escape") {
       event.preventDefault();
       void requestClose();
@@ -4333,12 +4703,38 @@ function openSettingsModal() {
         .join("");
     }
   });
-  modalOverlay.querySelector("#btn-cancel-settings")?.addEventListener("click", closeModal);
+  modalOverlay.querySelector("#btn-cancel-settings")?.addEventListener("click", () => { if (!savingSettings) closeModal(); });
   modalOverlay.addEventListener("click", (e) => {
     if (e.target === modalOverlay) void requestClose();
   });
 
-  modalOverlay.querySelector("#btn-save-settings")?.addEventListener("click", () => {
+  modalOverlay.querySelector("#btn-save-settings")?.addEventListener("click", async () => {
+    if (savingSettings) return;
+    savingSettings = true;
+    const saveButton = modalOverlay.querySelector<HTMLButtonElement>("#btn-save-settings")!;
+    saveButton.disabled = true;
+    try {
+      const bindings = await aiBindings ?? [];
+      const sections = modalOverlay.querySelectorAll<HTMLDetailsElement>("[data-ai-part]");
+      for (const [index, binding] of bindings.entries()) {
+        if (binding.validate()) continue;
+        switchTab("ai");
+        sections[index].open = true;
+        return;
+      }
+      for (const [index, binding] of bindings.entries()) {
+        if (await binding.save()) continue;
+        switchTab("ai");
+        sections[index].open = true;
+        return;
+      }
+    } catch {
+      toast("无法保存 AI 设置，请重新打开偏好设置后重试。", "error");
+      return;
+    } finally {
+      savingSettings = false;
+      saveButton.disabled = false;
+    }
     const selectedMode = radioStandard?.checked ? "standard" : "custom";
     const selectCurve = ((modalOverlay.querySelector("#setting-select-curve") as HTMLSelectElement)?.value as any) || "step-round";
     const toggleGrid = (modalOverlay.querySelector("#setting-toggle-grid") as HTMLInputElement)?.checked ?? true;
@@ -4550,7 +4946,7 @@ document.addEventListener("click", (e: MouseEvent) => {
   if (!target) return;
 
   const interactiveSelector =
-    'button, input, textarea, select, a, [role="button"], [contenteditable="true"], .ty-file-item, .ty-outline-item, .ty-sidebar-tab, .ty-icon-btn, .ty-footer-btn, .ty-settings-tab-btn, .ty-modal-overlay, .md-fences-toolbar, .md-table-toolbar, .md-diagram-toolbar-wrap';
+    'button, input, textarea, select, a, [role="button"], [contenteditable="true"], .ty-file-item, .ty-outline-item, .ty-sidebar-tab, .ty-icon-btn, .ty-settings-tab-btn, .ty-modal-overlay, .md-fences-toolbar, .md-table-toolbar, .md-diagram-toolbar-wrap';
 
   if (target.closest(interactiveSelector)) return;
 
@@ -4612,29 +5008,35 @@ async function writeDocumentToDisk(docId: string): Promise<boolean> {
   if (!api || !doc?.filePath) return false;
 
   // 以编辑器当前内容为准，避免 doc.content 因程序化 setMarkdown 而滞后
-  const isActive = doc.id === activeDocId;
-  const raw = isActive
-    ? isSourceMode
-      ? sourceEditor.value
-      : editor.getMarkdown()
-    : doc.content;
+  const raw = readDocumentMarkdown(doc);
   const content = prepareContentForDisk(raw);
   const result = await api.saveFile({ path: doc.filePath, content });
   if (!result?.path) return false;
 
-  documents = markDocumentSaved(documents, doc.id, result.path);
-  const updated = documents.find((d) => d.id === doc.id);
-  if (updated) {
-    updated.content = raw;
-    syncTitle(updated.title);
+  await applyDiskSave(docId, result.path, raw);
+  return true;
+}
+
+async function applyDiskSave(docId: string, path: string, saved: string, title?: string): Promise<void> {
+  workspaceIndex.recordSave(path, saved);
+  const doc = documents.find((item) => item.id === docId);
+  if (!doc) return;
+  doc.content = readDocumentMarkdown(doc);
+  doc.filePath = path;
+  delete doc.temporary;
+  doc.savedContent = saved;
+  doc.dirty = isContentDirty(doc);
+  doc.updatedAt = Date.now();
+  if (title) doc.title = title;
+  if (docId === activeDocId) {
+    activeFilePath = path;
+    syncTitle(doc.title);
   }
+  tabState = updateTabTitle(tabState, docId, doc.title, doc.dirty);
+  renderTabs();
   renderFileList();
   flushSave();
-
-  // 关键：立即把本次写入登记为"本地写入"，
-  // 否则下一轮轮询会把自己的保存当成外部修改并弹窗。
-  await refreshTrackedFile(doc.id, result.path);
-  return true;
+  await refreshTrackedFile(docId, path);
 }
 
 /**
@@ -5018,6 +5420,7 @@ function showCurrentFileInSidebar(): void {
   const sidebarTab = document.querySelector<HTMLElement>('.ty-sidebar-tab[data-tab="files"]');
   sidebar.classList.remove("collapsed");
   sidebarTab?.click();
+  sidebarSearch?.clear();
 
   if (doc?.filePath) {
     activeFilePath = doc.filePath;
@@ -5213,7 +5616,7 @@ function buildFileMenuItems(): MenuItem[] {
     { label: "打开文件…", shortcut: "Ctrl+O", onClick: () => void handleOpenFile() },
     { label: "打开文件夹…", shortcut: "Ctrl+Shift+O", onClick: () => void handleOpenFolder() },
     { kind: "separator" },
-    { label: "快速打开…", shortcut: "Ctrl+P", onClick: () => ensureQuickOpen().open() },
+    { label: "搜索…", shortcut: "Ctrl+K", onClick: focusSidebarSearch },
     { label: "打开最近文件", onClick: openRecentFilesDialog, disabled: recent.length === 0 },
     { label: "重新打开关闭的文件", shortcut: "Ctrl+Shift+T", onClick: reopenLastTab },
     { kind: "separator" },
@@ -5226,6 +5629,11 @@ function buildFileMenuItems(): MenuItem[] {
     {
       label: "导入 PDF 并解析…",
       onClick: () => void importPdfFromMenu(),
+      disabled: !isDesktopApp,
+    },
+    {
+      label: "新建 UML 图形…",
+      onClick: () => void handleInsertUml(),
       disabled: !isDesktopApp,
     },
     {
@@ -5288,6 +5696,7 @@ btnOpenSettingsQuick?.addEventListener("click", () => openSettingsModal());
 
 /** 自动保存入口：按设置决定是否真正落盘 */
 async function runAutoSave(reason: "change" | "interval" | "manual"): Promise<void> {
+  if (tabClosePending || windowClosePending) return;
   if (reason === "change" && !shouldSaveOnChange(autoSaveSettings, true)) return;
 
   const doc = documents.find((d) => d.id === activeDocId);
@@ -5336,87 +5745,99 @@ function scheduleAutoSaveOnChange() {
  * - 空白临时文档（关掉全部标签后自动生成的那张）：同样按"有字才算"处理，
  *   因此用户没输入时直接退出，输入过才提示保存。
  */
-function hasUnsavedContent(): boolean {
-  return documents.some((doc) => {
-    if (!doc.dirty) return false;
-    if (doc.filePath) return true;
-    return doc.content.trim().length > 0;
-  });
+/**
+ * 两段 Markdown 是否等价（忽略末尾换行、行尾空白、换行符风格）。
+ *
+ * 用于区分"文件真的被外部改了"与"只是元数据抖动"：
+ * 保存后立刻轮询时，Windows 可能还没刷新 stat 信息，mtime/size
+ * 对不上但内容其实一模一样。
+ */
+function sameMarkdown(a: string, b: string): boolean {
+  return normalizeForCompare(a) === normalizeForCompare(b);
 }
 
-interface CloseChoice {
-  action: "save" | "discard" | "cancel";
+function unsavedDocuments(): StoredDocument[] {
+  return documents.filter((doc) => needsDocumentSave(doc, readDocumentMarkdown(doc)));
 }
 
-/** 关闭前提醒弹窗；返回用户选择 */
-function promptUnsavedChanges(): Promise<CloseChoice> {
+type CloseChoice = "save" | "discard" | "cancel";
+
+function promptUnsavedChanges(dirty: StoredDocument[], exiting = false): Promise<CloseChoice> {
   return new Promise((resolve) => {
-    const overlay = document.createElement("div");
-    overlay.className = "ty-modal-overlay";
-    overlay.id = "close-confirm-overlay";
-    overlay.innerHTML = `
-      <div class="ty-modal-card" role="dialog" aria-modal="true" aria-labelledby="close-confirm-title">
-        <div class="ty-modal-header">
-          <div class="ty-modal-title" id="close-confirm-title">未保存的修改</div>
-        </div>
-        <p class="ty-modal-desc">当前文件已修改但尚未保存，是否保存后再退出？</p>
-        <div class="ty-modal-footer">
-          <button class="ty-btn" id="close-confirm-cancel">取消</button>
-          <button class="ty-btn" id="close-confirm-discard">不保存</button>
-          <button class="ty-btn ty-btn-primary" id="close-confirm-save">保存并退出</button>
-        </div>
-      </div>
-    `;
-    document.body.appendChild(overlay);
-
-    const finish = (action: CloseChoice["action"]) => {
-      overlay.remove();
-      resolve({ action });
-    };
-
-    overlay.querySelector("#close-confirm-cancel")?.addEventListener("click", () => finish("cancel"));
-    overlay.querySelector("#close-confirm-discard")?.addEventListener("click", () => finish("discard"));
-    overlay.querySelector("#close-confirm-save")?.addEventListener("click", () => finish("save"));
-    overlay.addEventListener("click", (e) => {
-      if (e.target === overlay) finish("cancel");
+    let choice: CloseChoice = "cancel";
+    const target = dirty.length === 1 ? `「${dirty[0].title}」` : `${dirty.length} 篇文档`;
+    const action = exiting ? "退出应用" : "关闭标签";
+    const message = `${target}有未保存的修改。${action}前要保存吗？`;
+    const handle = openDialog({
+      title: "未保存的修改",
+      body: `<p class="ty-modal-desc">${escapeHtml(message)}</p>`,
+      actions: [
+        { label: "取消" },
+        { label: "不保存", onClick: () => { choice = "discard"; } },
+        {
+          label: exiting ? "保存并退出" : "保存并关闭",
+          variant: "primary",
+          onClick: () => { choice = "save"; },
+        },
+      ],
+      onClose: () => resolve(choice),
+    });
+    const prefix = exiting ? "close-confirm" : "tab-close-confirm";
+    handle.overlay.id = `${prefix}-overlay`;
+    handle.overlay.querySelectorAll<HTMLButtonElement>("[data-action-index]").forEach((button, index) => {
+      button.id = `${prefix}-${["cancel", "discard", "save"][index]}`;
     });
   });
 }
 
+async function saveDocumentBeforeClose(docId: string): Promise<boolean> {
+  const doc = documents.find((item) => item.id === docId);
+  if (!doc || !needsDocumentSave(doc, readDocumentMarkdown(doc))) return true;
+  if (!getDesktopAPI()) {
+    const markdown = readDocumentMarkdown(doc);
+    doDownloadFile(markdown, suggestedSaveName(documents, doc.id));
+    doc.content = doc.savedContent = markdown;
+    doc.dirty = false;
+    return true;
+  }
+  if (!doc.filePath) return saveDocumentAs(docId);
+  showSaveStatus("保存中…", "saving");
+  await writeHistoryCopy(docId);
+  const saved = await writeDocumentToDisk(docId);
+  showSaveStatus(saved ? "已保存" : "保存失败", saved ? "saved" : "error");
+  return saved;
+}
+
 /** 关闭流程：必要时提醒、保存，再真正关闭 */
+let windowClosePending = false;
 async function handleCloseRequest(): Promise<void> {
+  if (tabClosePending || windowClosePending) return;
+  windowClosePending = true;
   const api = getDesktopAPI();
   let shouldClose = true;
 
   try {
-    if (hasUnsavedContent() && shouldPromptOnClose(true, autoSaveSettings.mode)) {
-      const choice = await promptUnsavedChanges();
-      if (choice.action === "cancel") {
+    const dirty = unsavedDocuments();
+    if (dirty.length) {
+      const choice = await promptUnsavedChanges(dirty, true);
+      if (choice === "cancel") {
         shouldClose = false;
-      } else if (choice.action === "save") {
+      } else if (choice === "save") {
         // 逐个保存所有脏文档，确保关窗不丢内容
-        for (const doc of documents.filter((d) => d.dirty && (d.filePath || d.content.trim()))) {
-          if (doc.filePath) {
-            showSaveStatus("保存中…", "saving");
-            await writeHistoryCopy(doc.id);
-            await writeDocumentToDisk(doc.id);
-          } else {
-            // 未命名文档交给另存为对话框；用户取消则中止退出
-            activeDocId = doc.id;
-            await handleSaveAs();
-            const after = documents.find((d) => d.id === doc.id);
-            if (after?.dirty) {
-              shouldClose = false;
-              break;
-            }
+        for (const doc of dirty) {
+          if (!await saveDocumentBeforeClose(doc.id)) {
+            shouldClose = false;
+            break;
           }
         }
+        if (unsavedDocuments().length) shouldClose = false;
       }
     }
   } catch (err) {
     console.error("关闭前保存失败", err);
     shouldClose = false;
   } finally {
+    windowClosePending = false;
     // 无论成功与否都要给主进程一个明确答复，
     // 否则用户再点关闭按钮将没有任何反应。
     if (shouldClose) {
@@ -5445,9 +5866,7 @@ getDesktopAPI()?.onCloseRequested?.(() => {
 
 // Web 版：使用浏览器原生离校提示
 window.addEventListener("beforeunload", (event) => {
-  if (!hasUnsavedContent()) return;
-  // 与桌面端同一套规则：只有「每次修改后自动保存」才不会有未落盘内容
-  if (autoSaveSettings.mode === "onChange") return;
+  if (!unsavedDocuments().length) return;
   event.preventDefault();
   event.returnValue = "";
 });
@@ -5493,14 +5912,14 @@ if (getDesktopAPI()?.statFile) {
 
 // 专注模式
 btnFocusMode.addEventListener("click", () => {
-  document.body.classList.toggle("mode-focus");
-  btnFocusMode.classList.toggle("active");
+  const active = document.body.classList.toggle("mode-focus");
+  btnFocusMode.setAttribute("aria-pressed", String(active));
 });
 
 // 打字机模式
 btnTypewriterMode.addEventListener("click", () => {
-  document.body.classList.toggle("mode-typewriter");
-  btnTypewriterMode.classList.toggle("active");
+  const active = document.body.classList.toggle("mode-typewriter");
+  btnTypewriterMode.setAttribute("aria-pressed", String(active));
 });
 
 /**
@@ -5815,7 +6234,7 @@ if (desktopAPI) {
         void handleOpenFolder();
         break;
       case "quick-open":
-        ensureQuickOpen().open();
+        focusSidebarSearch();
         break;
       case "open-recent":
         openRecentFilesDialog();
@@ -5880,11 +6299,14 @@ if (desktopAPI) {
       case "insert-image":
         handleInsertImage();
         break;
+      case "insert-uml":
+        void handleInsertUml();
+        break;
       case "toggle-source":
         toggleSourceMode();
         break;
       case "toggle-sidebar":
-        sidebar.classList.toggle("collapsed");
+        toggleSidebar();
         break;
       case "toggle-theme":
         toggleTheme();

@@ -1,4 +1,5 @@
 import type { StoredDocument } from "./store";
+import { isContentDirty } from "./dirty-state";
 
 export interface DocumentSwitchInput {
   documents: StoredDocument[];
@@ -30,13 +31,12 @@ export function applyDocumentSwitch(
 
   const now = Date.now();
   const nextDocuments: StoredDocument[] = input.documents.map((doc) => {
-    if (doc.id === input.activeDocId) {
-      const isDirty = doc.dirty || doc.content !== contentToSave;
+    if (doc.id === input.activeDocId && doc.content !== contentToSave) {
       return {
         ...doc,
         content: contentToSave,
         updatedAt: now,
-        dirty: isDirty,
+        dirty: isContentDirty({ ...doc, content: contentToSave }),
       };
     }
     return { ...doc };

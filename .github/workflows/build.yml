@@ -48,7 +48,7 @@ jobs:
           if-no-files-found: error
 
   release:
-    name: Portable release
+    name: Windows release (portable + directory)
     needs: test
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: windows-latest
@@ -65,29 +65,70 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      - name: Build portable executable
+      - name: Build portable and directory editions
         id: build
         shell: pwsh
         run: |
-          npm run package:portable
-          $exe = Get-ChildItem release -Filter "MarkWeave-*-portable.exe" | Select-Object -First 1
-          if (-not $exe) { throw "Portable executable was not produced" }
-          "artifact_path=$($exe.FullName)" >> $env:GITHUB_OUTPUT
-          "artifact_name=$($exe.Name)" >> $env:GITHUB_OUTPUT
-          $hash = (Get-FileHash $exe.FullName -Algorithm SHA256).Hash
-          "sha256=$hash" >> $env:GITHUB_OUTPUT
+          $ErrorActionPreference = "Stop"
+          $ProgressPreference = "SilentlyContinue"
+          npm run package
+          if ($LASTEXITCODE -ne 0) { throw "npm run package failed with exit code $LASTEXITCODE" }
 
-      - name: Write checksum
-        shell: pwsh
-        run: |
-          "${{ steps.build.outputs.sha256 }}  ${{ steps.build.outputs.artifact_name }}" |
-            Out-File -Encoding ascii -NoNewline "${{ steps.build.outputs.artifact_path }}.sha256"
+          # 版本号用 node 读，避免 PowerShell 编码差异导致中文 JSON 解析异常。
+          $version = (node -p "require('./package.json').version").Trim()
+          if ($LASTEXITCODE -ne 0 -or -not $version) { throw "Failed to read version from package.json" }
 
-      - name: Attach artifact to draft release
+          $releaseDir = "released/v$version"
+          $portableRel = "$releaseDir/MarkWeave-$version-portable.exe"
+          $dirRel = "$releaseDir/MarkWeave-$version-win-x64"
+          $dirExeRel = "$dirRel/MarkWeave.exe"
+          $dirZipRel = "$releaseDir/MarkWeave-$version-win-x64.zip"
+
+          if (-not (Test-Path -LiteralPath $portableRel -PathType Leaf)) {
+            throw "Portable executable not found: $portableRel"
+          }
+          if (-not (Test-Path -LiteralPath $dirExeRel -PathType Leaf)) {
+            throw "Directory edition executable not found: $dirExeRel"
+          }
+
+          if (Test-Path -LiteralPath $dirZipRel) {
+            Remove-Item -LiteralPath $dirZipRel -Force
+          }
+
+          Push-Location $releaseDir
+          try {
+            if (Get-Command 7z -ErrorAction SilentlyContinue) {
+              & 7z a -tzip -mx=5 "MarkWeave-$version-win-x64.zip" "MarkWeave-$version-win-x64"
+              if ($LASTEXITCODE -ne 0) { throw "7z archive failed with exit code $LASTEXITCODE" }
+            } else {
+              Compress-Archive -LiteralPath "MarkWeave-$version-win-x64" -DestinationPath "MarkWeave-$version-win-x64.zip" -CompressionLevel Optimal -Force
+            }
+          } finally {
+            Pop-Location
+          }
+
+          if (-not (Test-Path -LiteralPath $dirZipRel -PathType Leaf)) {
+            throw "Directory edition archive not found: $dirZipRel"
+          }
+
+          $portableName = Split-Path $portableRel -Leaf
+          $portableHash = (Get-FileHash -LiteralPath $portableRel -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$portableHash  $portableName" | Out-File -Encoding ascii -NoNewline "$portableRel.sha256"
+
+          $dirZipName = Split-Path $dirZipRel -Leaf
+          $dirZipHash = (Get-FileHash -LiteralPath $dirZipRel -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$dirZipHash  $dirZipName" | Out-File -Encoding ascii -NoNewline "$dirZipRel.sha256"
+
+          "portable_path=$portableRel" >> $env:GITHUB_OUTPUT
+          "dir_zip_path=$dirZipRel" >> $env:GITHUB_OUTPUT
+
+      - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           files: |
-            ${{ steps.build.outputs.artifact_path }}
-            ${{ steps.build.outputs.artifact_path }}.sha256
-          draft: true
+            ${{ steps.build.outputs.portable_path }}
+            ${{ steps.build.outputs.portable_path }}.sha256
+            ${{ steps.build.outputs.dir_zip_path }}
+            ${{ steps.build.outputs.dir_zip_path }}.sha256
+          draft: false
           generate_release_notes: true

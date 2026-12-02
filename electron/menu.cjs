@@ -9,7 +9,7 @@ const DICTIONARIES = {
     "new-file": "新建文件",
     "open-file": "打开文件…",
     "open-folder": "打开文件夹…",
-    "quick-open": "快速打开…",
+    "quick-open": "搜索…",
     "open-recent": "打开最近文件",
     "reopen-closed": "重新打开关闭的文件",
     save: "保存",
@@ -42,6 +42,7 @@ const DICTIONARIES = {
     "insert-code-fence": "插入代码块",
     "insert-math-block": "插入公式块",
     "insert-image": "插入图片",
+    "insert-uml": "插入 UML 图形",
     view: "视图",
     "toggle-sidebar": "切换侧边栏",
     "toggle-source": "切换源码视图",
@@ -60,7 +61,7 @@ const DICTIONARIES = {
     "new-file": "New File",
     "open-file": "Open File…",
     "open-folder": "Open Folder…",
-    "quick-open": "Quick Open…",
+    "quick-open": "Search…",
     "open-recent": "Open Recent",
     "reopen-closed": "Reopen Closed File",
     save: "Save",
@@ -93,6 +94,7 @@ const DICTIONARIES = {
     "insert-code-fence": "Insert Code Block",
     "insert-math-block": "Insert Math Block",
     "insert-image": "Insert Image",
+    "insert-uml": "Insert UML Diagram",
     view: "&View",
     "toggle-sidebar": "Toggle Sidebar",
     "toggle-source": "Toggle Source View",
@@ -147,7 +149,7 @@ function buildMenuTemplate(sendAction, options = {}) {
         {
           id: "quick-open",
           label: dict["quick-open"],
-          accelerator: "CmdOrCtrl+P",
+          accelerator: "CmdOrCtrl+K",
           click: () => action("quick-open")
         },
         {
@@ -303,6 +305,11 @@ function buildMenuTemplate(sendAction, options = {}) {
           label: dict["insert-image"],
           accelerator: "CmdOrCtrl+Shift+I",
           click: () => action("insert-image")
+        },
+        {
+          id: "insert-uml",
+          label: dict["insert-uml"],
+          click: () => action("insert-uml")
         }
       ]
     },

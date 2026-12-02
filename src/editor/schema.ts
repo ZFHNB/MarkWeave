@@ -329,13 +329,94 @@ const nodes: Record<string, NodeSpec> = {
     group: "inline",
   },
 
+  /**
+   * 原始 HTML 块。
+   *
+   * Markdown 允许内嵌 HTML，很多文档用它做折叠块、视频、iframe 等。
+   * 若不给它一个节点，解析时标签会被剥掉、只剩纯文本，
+   * `<details>`、`<kbd>`、`<!-- 注释 -->` 这类内容会在往返中永久丢失。
+   * 这里原样保存源码，渲染时以占位块展示，序列化时原样写回。
+   */
+  html_block: {
+    group: "block",
+    content: "text*",
+    marks: "",
+    code: true,
+    defining: true,
+    attrs: { raw: { default: "" } },
+    parseDOM: [
+      {
+        tag: "div[data-html-block]",
+        preserveWhitespace: "full" as const,
+        getAttrs: (dom) => ({
+          raw: decodeURIComponent((dom as HTMLElement).getAttribute("data-raw") || ""),
+        }),
+      },
+    ],
+    toDOM(node) {
+      return [
+        "div",
+        {
+          class: "md-html-block md-block",
+          "data-html-block": "true",
+          "data-raw": encodeURIComponent(node.attrs.raw || ""),
+        },
+        0,
+      ];
+    },
+  },
+  /**
+   * 行内原始 HTML（如 <kbd>Ctrl</kbd>、<br>、<span class="x">）。
+   * 与 html_block 同理：不保留就会丢标签。
+   */
+  html_inline: {
+    inline: true,
+    group: "inline",
+    atom: true,
+    attrs: { raw: { default: "" } },
+    parseDOM: [
+      {
+        tag: "span[data-html-inline]",
+        getAttrs: (dom) => ({
+          raw: decodeURIComponent((dom as HTMLElement).getAttribute("data-raw") || ""),
+        }),
+      },
+    ],
+    toDOM(node) {
+      return [
+        "span",
+        {
+          class: "md-html-inline",
+          "data-html-inline": "true",
+          "data-raw": encodeURIComponent(node.attrs.raw || ""),
+        },
+      ];
+    },
+  },
+
   hard_break: {
     inline: true,
     group: "inline",
     selectable: false,
-    parseDOM: [{ tag: "br" }],
-    toDOM() {
-      return ["br"];
+    attrs: {
+      /**
+       * 是否为"软换行"（源码里只是普通换行，没有行尾两个空格）。
+       * Markdown 两种换行的写法不同，往返时必须据此还原。
+       */
+      soft: { default: false },
+    },
+    parseDOM: [
+      {
+        tag: "br",
+        getAttrs(dom: HTMLElement) {
+          return { soft: dom.getAttribute("data-softbreak") === "true" };
+        },
+      },
+    ],
+    toDOM(node) {
+      return node.attrs.soft
+        ? ["br", { "data-softbreak": "true" }]
+        : ["br"];
     },
   },
 

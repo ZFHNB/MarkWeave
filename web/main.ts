@@ -1,12 +1,11 @@
-/**
- * Web 版笔记管理器：多笔记 + 搜索 + 标签 + 自动保存。
- *
- * 布局与后续 AI 面板的预留位置见 docs/P0-WEB-FEASIBILITY.md。
- */
 import "../src/styles/typora-theme.css";
 import { MarkWeaveEditor } from "../src/editor";
+import { bindAssistant } from "../src/ai/panel";
+import { searchPreview } from "../src/search/fuzzy";
+import { locatePassage, passageHighlightEnd } from "../src/search/passages";
 import { createNote, listNotes, updateNoteContent, type Note } from "./notes/model";
 import { createRepository, type NoteRepository } from "./notes/repository";
+import { NoteWrites } from "./notes/writes";
 
 const app = document.querySelector<HTMLDivElement>("#app")!;
 
@@ -15,8 +14,9 @@ app.innerHTML = `
     <aside class="wm-side" id="sidebar">
       <div class="wm-side-head">
         <input class="wm-search" id="search" type="search" placeholder="搜索笔记…" aria-label="搜索笔记" />
-        <button class="wm-new" id="new-note" title="新建笔记">＋</button>
+        <button class="wm-new" id="new-note" title="新建笔记" aria-label="新建笔记" disabled>＋</button>
       </div>
+      <label class="wm-archive-filter"><input id="show-archived" type="checkbox" /> 显示归档</label>
       <div class="wm-tagbar" id="tagbar"></div>
       <div class="wm-list" id="note-list" role="listbox" aria-label="笔记列表"></div>
       <div class="wm-side-foot" id="side-foot">读取中…</div>
@@ -27,14 +27,15 @@ app.innerHTML = `
         <input class="wm-title" id="note-title" aria-label="笔记标题" placeholder="未命名笔记" />
         <div class="wm-bar-right">
           <span class="wm-status" id="status" aria-live="polite"></span>
-          <button class="wm-icon" id="toggle-archive" title="归档/取消归档">🗄</button>
-          <button class="wm-icon wm-danger" id="delete-note" title="删除笔记">🗑</button>
+          <button id="retry-save" type="button" hidden>重试保存</button>
+          <button class="wm-icon" id="ai-assistant" type="button" aria-label="AI 助手" title="AI 助手">AI</button>
+          <button class="wm-icon" id="toggle-archive" type="button" aria-label="归档笔记" title="归档笔记" disabled>🗄</button>
+          <button class="wm-icon wm-danger" id="delete-note" type="button" aria-label="删除笔记" title="删除笔记" disabled>🗑</button>
         </div>
       </header>
-      <div class="wm-editor" id="mount"></div>
+      <div class="wm-editor ty-editor-scroller" id="mount"></div>
       <footer class="wm-foot">
         <span id="stats">0 词 · 0 字符 · 0 行</span>
-        <span class="wm-hint" id="ai-slot">AI 面板位置（待接入）</span>
       </footer>
     </main>
   </div>
@@ -49,16 +50,22 @@ const els = {
   status: document.getElementById("status")!,
   stats: document.getElementById("stats")!,
   mount: document.getElementById("mount")!,
+  showArchived: document.querySelector<HTMLInputElement>("#show-archived")!,
+  newNote: document.querySelector<HTMLButtonElement>("#new-note")!,
+  archive: document.querySelector<HTMLButtonElement>("#toggle-archive")!,
+  delete: document.querySelector<HTMLButtonElement>("#delete-note")!,
+  retry: document.querySelector<HTMLButtonElement>("#retry-save")!,
 };
 
 let repo: NoteRepository;
+let writes: NoteWrites;
 let notes: Note[] = [];
 let activeId: string | null = null;
 let activeTags: string[] = [];
+const SEEDED_KEY = "markweave_web_seeded";
 
 /** 编辑器只创建一次，切换笔记时用 setMarkdown 换内容 */
 let editor: MarkWeaveEditor | null = null;
-let saveTimer: ReturnType<typeof setTimeout> | null = null;
 
 function currentNote(): Note | null {
   return notes.find((n) => n.id === activeId) ?? null;
@@ -68,25 +75,17 @@ function setStatus(text: string): void {
   els.status.textContent = text;
 }
 
-/** 防抖保存；内容变化多来自编辑器，标题变化走同一条路径 */
-function scheduleSave(note: Note): void {
-  if (saveTimer) clearTimeout(saveTimer);
-  setStatus("正在保存…");
-  saveTimer = setTimeout(async () => {
-    saveTimer = null;
-    try {
-      await repo.save(note);
-      setStatus(`已保存 ${new Date().toLocaleTimeString()}`);
-    } catch (err) {
-      setStatus(`保存失败：${String(err)}`);
-    }
-  }, 400);
+function refreshSaveStatus(): void {
+  els.retry.hidden = !writes.error;
+  setStatus(writes.error ? "保存失败" : writes.unsaved ? "正在保存…" : "已保存");
 }
 
 function renderList(): void {
+  assistant.sync();
   const visible = listNotes(notes, {
     query: els.search.value,
     tags: activeTags,
+    includeArchived: els.showArchived.checked,
   });
 
   els.list.innerHTML = "";
@@ -101,6 +100,8 @@ function renderList(): void {
     const row = document.createElement("button");
     row.className = `wm-note${note.id === activeId ? " is-active" : ""}`;
     row.type = "button";
+    row.setAttribute("role", "option");
+    row.setAttribute("aria-selected", String(note.id === activeId));
 
     const title = document.createElement("span");
     title.className = "wm-note-title";
@@ -108,8 +109,8 @@ function renderList(): void {
 
     const meta = document.createElement("span");
     meta.className = "wm-note-meta";
-    const preview = note.content.replace(/\s+/g, " ").trim().slice(0, 40);
-    meta.textContent = preview || "（空笔记）";
+    const preview = searchPreview(note.content, els.search.value);
+    meta.textContent = (note.archived ? "归档 · " : "") + (preview || "（空笔记）");
 
     row.append(title, meta);
 
@@ -132,7 +133,7 @@ function renderList(): void {
       pin.textContent = "📌";
       row.appendChild(pin);
     }
-    row.addEventListener("click", () => void openNote(note.id));
+    row.addEventListener("click", () => openNote(note.id));
     els.list.appendChild(row);
   }
 
@@ -142,11 +143,12 @@ function renderList(): void {
 function renderTags(): void {
   const all = new Set<string>();
   for (const note of notes) {
-    if (note.archived) continue;
+    if (note.archived && !els.showArchived.checked) continue;
     for (const tag of note.tags) all.add(tag);
   }
 
   els.tagbar.innerHTML = "";
+  activeTags = activeTags.filter((tag) => all.has(tag));
   if (all.size === 0) return;
 
   for (const tag of all) {
@@ -165,39 +167,53 @@ function renderTags(): void {
   }
 }
 
-async function openNote(id: string): Promise<void> {
+function openNote(id: string): void {
   const note = notes.find((n) => n.id === id);
   if (!note) return;
-
-  // 切换前先把上一篇的改动落盘
-  if (saveTimer) {
-    clearTimeout(saveTimer);
-    saveTimer = null;
-    const prev = currentNote();
-    if (prev) await repo.save(prev).catch(() => undefined);
+  if (activeId !== id) {
+    void writes.flush();
+    activeId = id;
+    els.title.value = note.title;
+    editor?.setMarkdown(note.content, { resetHistory: true });
   }
-
-  activeId = id;
-  els.title.value = note.title;
-  editor?.setMarkdown(note.content, { resetHistory: true });
+  updateActions();
   renderList();
   editor?.focus();
 }
 
-async function createAndOpen(): Promise<void> {
-  const note = createNote({ title: "未命名笔记", content: "" });
+function updateActions(): void {
+  const note = currentNote();
+  els.title.disabled = els.archive.disabled = els.delete.disabled = !note;
+  els.mount.hidden = !note;
+  const label = note?.archived ? "取消归档" : "归档笔记";
+  els.archive.title = label;
+  els.archive.setAttribute("aria-label", label);
+}
+
+function createAndOpen(): void {
+  const note = createNote();
   notes = [note, ...notes];
-  await repo.save(note);
+  els.search.value = "";
+  activeTags = [];
+  writes.schedule(note);
   renderTags();
-  await openNote(note.id);
+  openNote(note.id);
+  els.title.focus();
   els.title.select();
 }
 
 async function init(): Promise<void> {
   repo = await createRepository();
   notes = await repo.list();
+  writes = new NoteWrites(repo, refreshSaveStatus);
 
-  if (notes.length === 0) {
+  let seeded = false;
+  try {
+    seeded = localStorage.getItem(SEEDED_KEY) === "1";
+  } catch {
+    // IndexedDB can still serve this session.
+  }
+  if (!seeded && notes.length === 0) {
     // 首次访问：放一篇样例，避免评委打开就是空白
     const sample = createNote({
       title: "欢迎使用",
@@ -212,7 +228,15 @@ async function init(): Promise<void> {
       tags: ["示例"],
     });
     notes = [sample];
-    await repo.save(sample);
+    writes.schedule(sample);
+    await writes.flush();
+  }
+  if (!seeded && !writes.error) {
+    try {
+      localStorage.setItem(SEEDED_KEY, "1");
+    } catch {
+      // Without storage permission the marker lasts for this session.
+    }
   }
 
   editor = new MarkWeaveEditor({
@@ -227,25 +251,23 @@ async function init(): Promise<void> {
       notes = notes.map((n) => (n.id === note.id ? next : n));
       // 标题跟随首行；用户正在输入标题框时不抢焦点
       if (document.activeElement !== els.title) els.title.value = next.title;
-      scheduleSave(next);
-      renderList();
+      writes.schedule(next);
       renderTags();
+      renderList();
     },
     onWordCountChange: (stats) => {
       els.stats.textContent = `${stats.words} 词 · ${stats.chars} 字符 · ${stats.lines} 行`;
     },
   });
 
-  activeId = listNotes(notes)[0]?.id ?? null;
-  if (activeId) {
-    const note = notes.find((n) => n.id === activeId)!;
-    els.title.value = note.title;
-    editor.setMarkdown(note.content, { resetHistory: true });
-  }
-
+  const initial = listNotes(notes)[0] ?? notes[0];
+  if (initial?.archived) els.showArchived.checked = true;
+  if (initial) openNote(initial.id);
   renderTags();
   renderList();
-  setStatus("就绪");
+  els.newNote.disabled = false;
+  updateActions();
+  if (!writes.unsaved) setStatus("就绪");
 
   (window as any).__WM__ = { getNotes: () => notes, getActive: () => currentNote(), repo };
 }
@@ -253,40 +275,109 @@ async function init(): Promise<void> {
 /* ---------- 事件绑定 ---------- */
 
 els.search.addEventListener("input", () => renderList());
-document.getElementById("new-note")!.addEventListener("click", () => void createAndOpen());
+els.newNote.addEventListener("click", createAndOpen);
+els.retry.addEventListener("click", () => void writes.flush());
+els.showArchived.addEventListener("change", () => {
+  assistant.sync(true);
+  renderTags();
+  renderList();
+});
+window.addEventListener("keydown", (event) => {
+  if (!event.isComposing && (event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k") {
+    event.preventDefault();
+    els.search.focus();
+    els.search.select();
+  }
+});
 
 els.title.addEventListener("input", () => {
   const note = currentNote();
   if (!note) return;
   const next = { ...note, title: els.title.value, updatedAt: Date.now() };
   notes = notes.map((n) => (n.id === note.id ? next : n));
-  scheduleSave(next);
+  writes.schedule(next);
   renderList();
 });
 
-document.getElementById("delete-note")!.addEventListener("click", async () => {
+els.delete.addEventListener("click", async () => {
   const note = currentNote();
   if (!note) return;
   if (!confirm(`删除「${note.title}」？此操作不可撤销。`)) return;
 
-  await repo.remove(note.id);
+  const removal = writes.remove(note.id);
   notes = notes.filter((n) => n.id !== note.id);
-  const next = listNotes(notes)[0];
-  if (next) await openNote(next.id);
-  else await createAndOpen();
+  assistant.sync(true);
+  const next = listNotes(notes, { includeArchived: els.showArchived.checked })[0];
+  if (next) openNote(next.id);
+  else {
+    activeId = null;
+    els.title.value = "";
+    editor?.setMarkdown("", { resetHistory: true });
+    updateActions();
+  }
   renderTags();
   renderList();
+  try {
+    await removal;
+    if (!writes.unsaved) setStatus("已删除");
+  } catch {
+    notes = [...notes, note];
+    openNote(activeId ?? note.id);
+    renderTags();
+    renderList();
+    setStatus("删除失败");
+  }
 });
 
-document.getElementById("toggle-archive")!.addEventListener("click", async () => {
+els.archive.addEventListener("click", () => {
   const note = currentNote();
   if (!note) return;
   const next = { ...note, archived: !note.archived, updatedAt: Date.now() };
   notes = notes.map((n) => (n.id === note.id ? next : n));
-  await repo.save(next);
-  setStatus(next.archived ? "已归档" : "已取消归档");
+  writes.schedule(next);
+  void writes.flush();
+  if (next.archived) els.showArchived.checked = true;
+  assistant.sync(true);
+  updateActions();
   renderTags();
   renderList();
 });
 
-void init();
+const assistant = bindAssistant(document.querySelector<HTMLButtonElement>("#ai-assistant")!, {
+  mount: document.querySelector<HTMLElement>(".wm-shell")!,
+  getCurrent: () => currentNote() ?? undefined,
+  getDocuments: async () => ({ documents: notes.filter((note) => els.showArchived.checked || !note.archived || note.id === activeId) }),
+  openDocument: (source, passage) => {
+    const note = notes.find((item) => item.id === source.id);
+    if (!note) {
+      setStatus("该笔记已删除");
+      return;
+    }
+    els.search.value = "";
+    activeTags = [];
+    if (note.archived) els.showArchived.checked = true;
+    renderTags();
+    openNote(note.id);
+    if (!passage || !editor) return;
+    const markdown = editor.getMarkdown();
+    const offset = locatePassage(markdown, passage);
+    if (offset === null) setStatus("正文已变化，请重新检索以定位原文");
+    else editor.scrollToMarkdownOffset(offset, passageHighlightEnd(markdown, offset, passage));
+  },
+  updateDocument: (id, markdown) => {
+    if (id === activeId) editor?.setMarkdown(markdown);
+  },
+  saveDocument: async () => {
+    await writes.flush();
+    if (writes.error) throw new Error("无法保存笔记");
+  },
+});
+
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) void writes?.flush();
+});
+window.addEventListener("beforeunload", (event) => {
+  if (writes?.unsaved) event.preventDefault();
+});
+
+void init().catch(() => setStatus("无法读取本地笔记，请检查浏览器存储权限。"));

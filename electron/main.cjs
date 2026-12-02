@@ -6,6 +6,10 @@ const fs = require("fs");
 const os = require("os");
 const { execFile } = require("child_process");
 const { buildMenuTemplate } = require("./menu.cjs");
+const { saveDocumentFile } = require("./document-save.cjs");
+const { embeddingModels } = require("./embedding-models.cjs");
+const { registerModelHandlers } = require("./model-ipc.cjs");
+const { migrateLegacyData } = require("./migrate-user-data.cjs");
 
 /**
  * 数据目录策略。
@@ -45,47 +49,10 @@ function configureUserData() {
   }
 }
 
-/**
- * 把旧数据目录里的文件复制到新位置。
- *
- * 只补缺、不覆盖：新位置已有的文件优先（说明用户已经在用新位置了）。
- * 迁移完不删除旧目录，万一有遗漏用户还能自己找回来。
- */
-function migrateLegacyData(legacyDir, targetDir) {
-  if (!fs.existsSync(legacyDir)) return;
-  if (path.resolve(legacyDir) === path.resolve(targetDir)) return;
-
-  const entries = fs.readdirSync(legacyDir, { withFileTypes: true });
-  if (entries.length === 0) return;
-
-  fs.mkdirSync(targetDir, { recursive: true });
-
-  let copied = 0;
-  const copyEntry = (from, to) => {
-    const stat = fs.statSync(from);
-    if (stat.isDirectory()) {
-      fs.mkdirSync(to, { recursive: true });
-      for (const child of fs.readdirSync(from)) {
-        copyEntry(path.join(from, child), path.join(to, child));
-      }
-      return;
-    }
-    // 新位置已有同名的就不动
-    if (fs.existsSync(to)) return;
-    fs.copyFileSync(from, to);
-    copied += 1;
-  };
-
-  for (const entry of entries) {
-    copyEntry(path.join(legacyDir, entry.name), path.join(targetDir, entry.name));
-  }
-
-  if (copied > 0) {
-    console.log(`Migrated ${copied} legacy data file(s) to ${targetDir}`);
-  }
-}
 
 configureUserData();
+registerModelHandlers({ ipcMain, app, safeStorage });
+const serveEmbeddingAsset = embeddingModels({ app, shell, ipcMain });
 
 // Register custom privileged scheme
 protocol.registerSchemesAsPrivileged([
@@ -162,6 +129,46 @@ if (!gotTheLock) {
         }
 
         const decodedPath = decodeURIComponent(url.pathname).replace(/^\/+/, "");
+        if (decodedPath.startsWith("__embedding/")) {
+          return serveEmbeddingAsset(decodedPath.slice("__embedding/".length), request.method);
+        }
+
+        // app://markweave/__local/<绝对路径> —— 读取本地图片。
+        //
+        // 页面从 app:// 加载，Chromium 会拦截它对 file:// 的请求，
+        // 文档里的相对路径图片因此全部加载失败。这里复用同一个协议，
+        // 用 __local/ 前缀区分"打包资源"与"磁盘文件"。
+        // 只放行图片类扩展名，避免变成任意文件读取通道。
+        if (decodedPath.startsWith("__local/")) {
+          const LOCAL_MIME = {
+            ".png": "image/png",
+            ".jpg": "image/jpeg",
+            ".jpeg": "image/jpeg",
+            ".gif": "image/gif",
+            ".webp": "image/webp",
+            ".svg": "image/svg+xml",
+            ".bmp": "image/bmp",
+            ".avif": "image/avif",
+            ".ico": "image/x-icon",
+          };
+          let localPath = decodedPath.slice("__local/".length);
+          // 去掉盘符前的多余斜杠：/D:/x → D:/x
+          localPath = localPath.replace(/^\/+/, "");
+          const ext = path.extname(localPath).toLowerCase();
+          const mime = LOCAL_MIME[ext];
+          if (!mime) return new Response("Unsupported Media Type", { status: 415 });
+
+          try {
+            const data = await fs.promises.readFile(localPath);
+            return new Response(data, {
+              status: 200,
+              headers: { "Content-Type": mime, "Cache-Control": "max-age=60" },
+            });
+          } catch (err) {
+            console.error("[app:local] 读取失败:", localPath, err && err.code);
+            return new Response("Not Found", { status: 404 });
+          }
+        }
         const relativePath = path.normalize(decodedPath || "index.html");
 
         if (relativePath.startsWith("..") || path.isAbsolute(relativePath)) {
@@ -218,7 +225,9 @@ if (!gotTheLock) {
 }
 
 function createWindow() {
+  const icon = path.join(__dirname, app.isPackaged ? "../dist" : "../public", "markweave-icon.png");
   mainWindow = new BrowserWindow({
+    icon,
     width: 1280,
     height: 900,
     minWidth: 900,
@@ -305,40 +314,44 @@ ipcMain.handle("file:open-dialog", async () => {
   }
 });
 
+let lastDocumentSaveDirectory;
+
 ipcMain.handle("file:save", async (_event, payload) => {
   if (!payload) return null;
-  const { content, suggestedName } = payload;
-  let targetPath = payload.path;
-
-  if (!targetPath) {
-    const result = await dialog.showSaveDialog(mainWindow, {
-      title: "Save File",
-      defaultPath: suggestedName || "Untitled.md",
-      filters: [
-        { name: "Markdown Files", extensions: ["md", "markdown"] },
-        { name: "Text Files", extensions: ["txt"] },
-        { name: "All Files", extensions: ["*"] }
-      ]
-    });
-
-    if (result.canceled || !result.filePath) {
-      return null;
-    }
-    targetPath = result.filePath;
-  }
-
   try {
-    await fs.promises.writeFile(targetPath, content ?? "", "utf8");
-    return { path: targetPath };
+    const result = await saveDocumentFile(
+      {
+        ...payload,
+        defaultDirectory: payload.defaultDirectory ?? lastDocumentSaveDirectory,
+      },
+      (options) => dialog.showSaveDialog(mainWindow, options),
+      app.getPath("documents")
+    );
+    if (result && !payload.path) lastDocumentSaveDirectory = path.dirname(result.path);
+    return result;
   } catch (err) {
     console.error("Failed to save file:", err);
     return null;
   }
 });
 
-ipcMain.handle("file:read", async (_event, targetPath) => {
+ipcMain.handle("file:read", async (_event, targetPath, maxBytes) => {
   if (!targetPath || typeof targetPath !== "string") return null;
   try {
+    if (maxBytes !== undefined) {
+      if (!Number.isSafeInteger(maxBytes) || maxBytes < 1 || maxBytes > 1024 * 1024) return null;
+      const file = await fs.promises.open(targetPath, "r");
+      try {
+        const stat = await file.stat();
+        if (!stat.isFile() || stat.size > maxBytes) return null;
+        const buffer = Buffer.alloc(stat.size + 1);
+        const { bytesRead } = await file.read(buffer);
+        if (bytesRead !== stat.size) return null;
+        return { path: targetPath, content: buffer.toString("utf8", 0, bytesRead) };
+      } finally {
+        await file.close();
+      }
+    }
     const content = await fs.promises.readFile(targetPath, "utf8");
     return { path: targetPath, content };
   } catch (err) {
@@ -492,7 +505,7 @@ ipcMain.handle("image:save-as", async (_event, payload) => {
 });
 
 async function listMarkdownFiles(rootDir, currentDir = rootDir, depth = 0, out = []) {
-  if (depth > 12 || out.length > 2000) return out;
+  if (depth > 12 || out.length >= 2000) return out;
   let entries;
   try {
     entries = await fs.promises.readdir(currentDir, { withFileTypes: true });
@@ -501,17 +514,18 @@ async function listMarkdownFiles(rootDir, currentDir = rootDir, depth = 0, out =
   }
 
   for (const entry of entries) {
+    if (out.length >= 2000) break;
     if (entry.name.startsWith(".") || entry.name === "node_modules") continue;
     const fullPath = path.join(currentDir, entry.name);
     if (entry.isDirectory()) {
       await listMarkdownFiles(rootDir, fullPath, depth + 1, out);
-    } else if (MARKDOWN_EXTENSIONS.has(path.extname(entry.name).toLowerCase())) {
+    } else if (entry.isFile() && MARKDOWN_EXTENSIONS.has(path.extname(entry.name).toLowerCase())) {
       const relative = path.relative(rootDir, fullPath).replace(/\\/g, "/");
       let stat = null;
       try {
         stat = await fs.promises.stat(fullPath);
       } catch {
-        // ignore
+        continue;
       }
       out.push({
         name: entry.name,
@@ -540,6 +554,47 @@ ipcMain.handle("workspace:list-files", async (_event, rootDir) => {
   if (!rootDir || typeof rootDir !== "string") return null;
   const files = await listMarkdownFiles(rootDir);
   return { root: rootDir, files };
+});
+
+let workspaceWatcher;
+let workspaceWatchTimer;
+
+function stopWorkspaceWatch() {
+  workspaceWatcher?.close();
+  workspaceWatcher = undefined;
+  clearTimeout(workspaceWatchTimer);
+}
+
+app.on("before-quit", stopWorkspaceWatch);
+
+ipcMain.handle("workspace:watch", ({ sender }, root) => {
+  stopWorkspaceWatch();
+  if (!root || typeof root !== "string" || !path.isAbsolute(root)) return false;
+
+  const pendingPaths = new Set();
+  const notify = (stopped = false) => {
+    if (!sender.isDestroyed()) sender.send("workspace:changed", { root, paths: [...pendingPaths], stopped });
+    pendingPaths.clear();
+  };
+  try {
+    const watcher = fs.watch(root, { recursive: true }, (event, filename) => {
+      const parts = filename?.split(/[\\/]/) ?? [];
+      if (parts.some((part) => part.startsWith(".") || part === "node_modules")) return;
+      if (filename && event === "change" && !MARKDOWN_EXTENSIONS.has(path.extname(filename).toLowerCase())) return;
+      if (filename) pendingPaths.add(path.join(root, filename));
+      clearTimeout(workspaceWatchTimer);
+      workspaceWatchTimer = setTimeout(() => notify(), 250);
+    });
+    workspaceWatcher = watcher;
+    watcher.on("error", () => {
+      if (workspaceWatcher !== watcher) return;
+      stopWorkspaceWatch();
+      notify(true);
+    });
+    return true;
+  } catch {
+    return false;
+  }
 });
 
 ipcMain.handle("file:write", async (_event, payload) => {
@@ -647,6 +702,17 @@ ipcMain.handle("file:rename", async (_event, payload) => {
     return null;
   }
   try {
+    const target = await fs.promises.lstat(payload.to, { bigint: true }).catch((error) => {
+      if (error.code !== "ENOENT") throw error;
+      return null;
+    });
+    if (target) {
+      const source = await fs.promises.lstat(payload.from, { bigint: true });
+      const caseOnly = payload.from.toLowerCase() === payload.to.toLowerCase();
+      if (!caseOnly || !source.ino || target.ino !== source.ino || target.dev !== source.dev) {
+        return { error: "目标文件已存在" };
+      }
+    }
     await fs.promises.rename(payload.from, payload.to);
     return { path: payload.to };
   } catch (err) {

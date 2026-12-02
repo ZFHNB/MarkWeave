@@ -1,6 +1,6 @@
 {
   "name": "markweave",
-  "version": "0.2.1",
+  "version": "3.0.0",
   "description": "MarkWeave - 现代即时渲染、支持可拖拽 Mermaid 图表可视化排版的 Markdown 编辑器",
   "private": true,
   "type": "module",
@@ -18,8 +18,12 @@
     "package:portable": "node scripts/package.mjs --portable"
   },
   "devDependencies": {
+    "@huggingface/transformers": "3.8.1",
+    "@tailwindcss/vite": "4.3.4",
     "@types/katex": "^0.16.8",
     "@types/markdown-it": "^14.2.0",
+    "@types/react": "19.3.0",
+    "@types/react-dom": "19.3.0",
     "cross-env": "^7.0.3",
     "electron": "^44.9.0",
     "electron-builder": "^26.15.3",
@@ -27,6 +31,7 @@
     "katex": "^0.19.0",
     "lowlight": "^3.3.0",
     "lucide": "^1.59.0",
+    "lucide-react": "0.468.0",
     "markdown-it": "^15.0.3",
     "mermaid": "^12.2.0",
     "prosemirror-commands": "^1.7.2",
@@ -40,9 +45,17 @@
     "prosemirror-transform": "^1.12.2",
     "prosemirror-view": "^1.42.6",
     "puppeteer-core": "^25.14.0",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "react-markdown": "9.1.0",
+    "rehype-katex": "7.0.1",
+    "remark-gfm": "4.0.1",
+    "remark-math": "6.0.0",
+    "tailwindcss": "4.3.4",
     "typescript": "~6.0.2",
     "vite": "^8.3.0",
-    "vitest": "^5.0.5"
+    "vitest": "^5.0.5",
+    "zustand": "5.0.16"
   },
   "dependencies": {},
   "build": {
@@ -63,7 +76,7 @@
       "target": [
         "dir"
       ],
-      "icon": "resources/icon.png"
+      "icon": "dist/markweave-icon.png"
     },
     "portable": {
       "artifactName": "MarkWeave-${version}-portable.exe"

@@ -2,6 +2,8 @@ export interface SaveFilePayload {
   path?: string;
   content: string;
   suggestedName?: string;
+  defaultDirectory?: string;
+  uniqueSuggestedName?: boolean;
 }
 
 export interface SaveFileResult {
@@ -39,6 +41,17 @@ export interface CustomThemePayload {
 
 export interface MarkWeaveDesktopAPI {
   isDesktop?: boolean;
+  startModelRequest?: (request: { id: string; url: string; key: string; body?: string }) => Promise<{
+    status: number; contentType: string | null; hasBody: boolean;
+  }>;
+  readModelResponse?: (id: string) => Promise<Uint8Array | null>;
+  cancelModelRequest?: (id: string) => Promise<void>;
+  readModelKey?: (endpoint: string, kind?: "embedding") => Promise<string>;
+  embeddingModelStatus?: () => Promise<{ id: string; installed: boolean; phase?: "downloading"; bytes?: number; total?: number }[]>;
+  downloadEmbeddingModel?: (id: string) => Promise<void>;
+  cancelEmbeddingModel?: (id: string) => Promise<void>;
+  removeEmbeddingModel?: (id: string) => Promise<void>;
+  writeModelKey?: (credential: { endpoint: string; key: string; kind?: "embedding" }) => Promise<void>;
   openFile: () => Promise<OpenFileResult | null>;
   /**
    * 取拖入文件的磁盘路径。
@@ -48,7 +61,7 @@ export interface MarkWeaveDesktopAPI {
    */
   getPathForFile?: (file: File) => string | null;
   saveFile: (payload: SaveFilePayload) => Promise<SaveFileResult | null>;
-  readFile?: (filePath: string) => Promise<OpenFileResult | null>;
+  readFile?: (filePath: string, maxBytes?: number) => Promise<OpenFileResult | null>;
   /** 把本地图片读成 data URL（二进制安全，供 HTML 导出内联） */
   readImage?: (filePath: string) => Promise<{ dataUrl: string } | null>;
   /** 把图片写入系统剪贴板（dataUrl 或磁盘路径二选一） */
@@ -90,6 +103,12 @@ export interface MarkWeaveDesktopAPI {
   revealInFolder?: (filePath: string) => Promise<boolean>;
   openFolder?: () => Promise<WorkspaceFolder | null>;
   listFolder?: (rootDir: string) => Promise<WorkspaceFolder | null>;
+  watchWorkspace?: (rootDir: string | null) => Promise<boolean>;
+  onWorkspaceChanged?: (callback: (event: {
+    root: string;
+    paths: string[];
+    stopped?: boolean;
+  }) => void) => () => void;
   openExternal?: (url: string) => Promise<boolean>;
   getInfo?: () => Promise<AppInfo>;
   setLanguage?: (language: string) => Promise<boolean>;

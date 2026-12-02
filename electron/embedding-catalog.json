@@ -1,0 +1,36 @@
+[
+  {
+    "id": "bge-small-zh-v1.5",
+    "label": "BGE Small 中文",
+    "size": "小型 · 随应用提供",
+    "dimension": 512,
+    "bundled": true
+  },
+  {
+    "id": "bge-small-en-v1.5",
+    "label": "BGE Small 英文",
+    "size": "小型 · 约 34 MB",
+    "dimension": 384,
+    "revision": "ea104dacec62c0de699686887e3f920caeb4f3e3",
+    "sha256": "6c9c6101a956d62dfb5e7190c538226c0c5bb9cb27b651234b6df063ee7dbfe4",
+    "limit": 40000000
+  },
+  {
+    "id": "bge-base-zh-v1.5",
+    "label": "BGE Base 中文",
+    "size": "中型 · 约 103 MB",
+    "dimension": 768,
+    "revision": "71e50dc531959f9e04ebf190ea25b00261a0a186",
+    "sha256": "b665f3bba56c3119bc76ba131ebcc544d720a7408cb11581bdf354aaa0198d43",
+    "limit": 120000000
+  },
+  {
+    "id": "bge-large-zh-v1.5",
+    "label": "BGE Large 中文",
+    "size": "大型 · 约 327 MB",
+    "dimension": 1024,
+    "revision": "a48549b3259a6165364f226599cd91f39923d5d5",
+    "sha256": "49277b15e898b5cd50f87f13f677609a9cdde71d24fa8817477ca50076bf13ef",
+    "limit": 360000000
+  }
+]

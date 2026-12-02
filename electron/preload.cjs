@@ -20,7 +20,7 @@ contextBridge.exposeInMainWorld("markweave", {
     }
   },
   saveFile: (payload) => ipcRenderer.invoke("file:save", payload),
-  readFile: (filePath) => ipcRenderer.invoke("file:read", filePath),
+  readFile: (filePath, maxBytes) => ipcRenderer.invoke("file:read", filePath, maxBytes),
   readImage: (filePath) => ipcRenderer.invoke("file:read-image", filePath),
   copyImage: (payload) => ipcRenderer.invoke("image:copy", payload),
   saveImageAs: (payload) => ipcRenderer.invoke("image:save-as", payload),
@@ -35,6 +35,12 @@ contextBridge.exposeInMainWorld("markweave", {
   revealInFolder: (filePath) => ipcRenderer.invoke("file:reveal", filePath),
   openFolder: () => ipcRenderer.invoke("workspace:open-folder"),
   listFolder: (rootDir) => ipcRenderer.invoke("workspace:list-files", rootDir),
+  watchWorkspace: (rootDir) => ipcRenderer.invoke("workspace:watch", rootDir),
+  onWorkspaceChanged: (callback) => {
+    const subscription = (_event, change) => callback(change);
+    ipcRenderer.on("workspace:changed", subscription);
+    return () => ipcRenderer.removeListener("workspace:changed", subscription);
+  },
   openExternal: (url) => ipcRenderer.invoke("shell:open-external", url),
   getInfo: () => ipcRenderer.invoke("app:get-info"),
   setLanguage: (language) => ipcRenderer.invoke("app:set-language", language),
@@ -44,6 +50,15 @@ contextBridge.exposeInMainWorld("markweave", {
   removeHistory: (payload) => ipcRenderer.invoke("history:remove", payload),
   chooseDirectory: () => ipcRenderer.invoke("dialog:choose-directory"),
   detectPandoc: () => ipcRenderer.invoke("pandoc:detect"),
+  startModelRequest: (request) => ipcRenderer.invoke("ai-model:start", request),
+  readModelResponse: (id) => ipcRenderer.invoke("ai-model:read", id),
+  cancelModelRequest: (id) => ipcRenderer.invoke("ai-model:cancel", id),
+  readModelKey: (endpoint, kind) => ipcRenderer.invoke("ai-model:read-key", endpoint, kind),
+  embeddingModelStatus: () => ipcRenderer.invoke("embeddings:status"),
+  downloadEmbeddingModel: (id) => ipcRenderer.invoke("embeddings:download", id),
+  cancelEmbeddingModel: (id) => ipcRenderer.invoke("embeddings:cancel", id),
+  removeEmbeddingModel: (id) => ipcRenderer.invoke("embeddings:remove", id),
+  writeModelKey: (credential) => ipcRenderer.invoke("ai-model:write-key", credential),
   mineruSaveKey: (apiKey) => ipcRenderer.invoke("mineru:save-key", apiKey),
   mineruLoadKey: () => ipcRenderer.invoke("mineru:load-key"),
   mineruClearKey: () => ipcRenderer.invoke("mineru:clear-key"),
