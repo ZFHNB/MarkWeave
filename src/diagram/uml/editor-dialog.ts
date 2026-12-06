@@ -8,9 +8,10 @@
 import type { ShapeKind } from "./model";
 import { createEmptyDocument } from "./model";
 import { UMLEditorState } from "./editor-state";
-import { UMLCanvas } from "./canvas";
+import { UMLCanvas, type CanvasTool } from "./canvas";
 import { parseUMLDocument, serializeUMLDocument } from "./serializer";
 import { UmlPropertiesPanel } from "./properties-panel";
+import { getEditHistoryDialog, isNativeEditHistoryTarget } from "../../ui/edit-history";
 
 export interface UmlEditorDialogOptions {
   /** 已有图形内容；为空时创建空白画布 */
@@ -36,6 +37,17 @@ const SHAPE_GROUPS: { title: string; items: { kind: ShapeKind; label: string; gl
       { kind: "hexagon", label: "六边形", glyph: "⬡" },
       { kind: "star", label: "星形", glyph: "☆" },
       { kind: "note", label: "便签", glyph: "🗒" },
+    ],
+  },
+  {
+    title: "UML 专业图元",
+    items: [
+      { kind: "uml_class", label: "类图", glyph: "⊟" },
+      { kind: "uml_interface", label: "接口", glyph: "◈" },
+      { kind: "uml_component", label: "组件", glyph: "⊞" },
+      { kind: "uml_database", label: "数据库", glyph: "⛁" },
+      { kind: "uml_actor", label: "参与者", glyph: "웃" },
+      { kind: "uml_lifeline", label: "生命线", glyph: "⊤" },
     ],
   },
 ];
@@ -120,17 +132,17 @@ export class UmlEditorDialog {
         this.syncButtons();
         this.syncProperties();
       },
+      onToolChange: (tool) => this.syncTool(tool),
       onViewportChange: () => this.syncStatus(),
+      onResizePreview: (node) => this.props.previewSize(node),
     });
     stage.appendChild(this.canvas.dom);
 
     // 属性面板：放在画布右侧
     const propsSlot = this.dom.querySelector("#uml-props-slot") as HTMLElement;
     this.props = new UmlPropertiesPanel({
-      onChange: (patch) => {
-        const ids = this.canvas.getSelection();
-        if (ids.length !== 1) return;
-        this.state.updateNode(ids[0], patch, "修改属性");
+      onChange: (patch, nodeId) => {
+        if (!this.state.updateNode(nodeId, patch, "修改属性")) return;
         this.canvas.refresh();
         this.syncButtons();
       },
@@ -167,12 +179,13 @@ export class UmlEditorDialog {
         const btn = document.createElement("button");
         btn.type = "button";
         btn.className = "uml-palette-item";
-        btn.title = `添加${item.label}`;
+        btn.dataset.umlTool = item.kind;
+        btn.title = `选择${item.label}，在画布点击或拖动绘制`;
         btn.setAttribute("aria-label", `添加${item.label}`);
+        btn.setAttribute("aria-pressed", "false");
         btn.innerHTML = `<span class="uml-palette-glyph">${item.glyph}</span><span class="uml-palette-label">${item.label}</span>`;
         btn.addEventListener("click", () => {
-          this.canvas.addShape(item.kind);
-          this.syncButtons();
+          this.canvas.setTool(item.kind);
         });
         grid.appendChild(btn);
       }
@@ -191,46 +204,32 @@ export class UmlEditorDialog {
     connectBtn.type = "button";
     connectBtn.className = "uml-palette-item uml-palette-tool";
     connectBtn.id = "uml-tool-connect";
+    connectBtn.dataset.umlTool = "connect";
     connectBtn.title = CONNECTOR_TOOL.hint;
     connectBtn.setAttribute("aria-label", CONNECTOR_TOOL.hint);
     connectBtn.setAttribute("aria-pressed", "false");
     connectBtn.innerHTML = `<span class="uml-palette-glyph">${CONNECTOR_TOOL.glyph}</span><span class="uml-palette-label">${CONNECTOR_TOOL.label}</span>`;
     connectBtn.addEventListener("click", () => {
-      const next = !this.canvas.isConnectMode();
-      this.canvas.setConnectMode(next);
-      connectBtn.classList.toggle("is-active", next);
-      connectBtn.setAttribute("aria-pressed", String(next));
-      this.statusHint(next ? "连线模式：从图形拖到另一个图形" : "");
+      this.canvas.setConnectMode(!this.canvas.isConnectMode());
     });
     toolGrid.appendChild(connectBtn);
     palette.appendChild(toolGrid);
   }
 
-  /** 底部状态栏的临时提示（例如连线模式说明） */
-  private statusHint(text: string): void {
-    if (!text) {
-      this.syncStatus();
-      return;
-    }
-    if (this.statusEl) this.statusEl.textContent = text;
+  private syncTool(tool: CanvasTool): void {
+    this.dom.querySelectorAll<HTMLButtonElement>("[data-uml-tool]").forEach((button) => {
+      const active = tool === button.dataset.umlTool;
+      button.classList.toggle("is-active", active);
+      button.setAttribute("aria-pressed", String(active));
+    });
+    this.syncStatus();
   }
 
   /* ================= 顶部动作 ================= */
 
   private bindActions(): void {
-    this.undoBtn.addEventListener("click", () => {
-      if (this.state.undo()) {
-        this.canvas.refresh();
-        this.syncButtons();
-      }
-    });
-
-    this.redoBtn.addEventListener("click", () => {
-      if (this.state.redo()) {
-        this.canvas.refresh();
-        this.syncButtons();
-      }
-    });
+    this.undoBtn.addEventListener("click", () => this.applyHistory(false));
+    this.redoBtn.addEventListener("click", () => this.applyHistory(true));
 
     this.saveBtn.addEventListener("click", () => void this.save());
 
@@ -247,20 +246,39 @@ export class UmlEditorDialog {
   }
 
   private onGlobalKeyDown = (event: KeyboardEvent): void => {
-    if (this.closed) return;
+    if (this.closed || event.isComposing) return;
     if (event.key === "Escape") {
+      if (event.target instanceof Element && event.target.closest(".uml-node-editor")) return;
       event.preventDefault();
       event.stopPropagation();
+      if (this.canvas.cancelTool()) return;
       void this.requestClose();
       return;
     }
+    const mod = event.ctrlKey || event.metaKey;
+    const key = event.key.toLowerCase();
+    if (mod && !event.altKey && (key === "z" || key === "y")) {
+      const dialog = getEditHistoryDialog();
+      if (!dialog?.matches(".uml-editor") || !this.dom.contains(dialog)) return;
+      const target = event.target instanceof Element ? event.target : null;
+      if (this.dom.contains(target) && isNativeEditHistoryTarget(target)) return;
+      event.preventDefault();
+      event.stopPropagation();
+      this.applyHistory(key === "y" || event.shiftKey);
+      return;
+    }
     // Ctrl+S 在编辑器内保存
-    if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "s") {
+    if (mod && key === "s") {
       event.preventDefault();
       event.stopPropagation();
       void this.save();
     }
   };
+
+  private applyHistory(redo: boolean): void {
+    this.props.flushPending();
+    this.canvas.applyHistory(redo);
+  }
 
   /* ================= 状态同步 ================= */
 
@@ -354,13 +372,23 @@ export class UmlEditorDialog {
     // 构造期间画布可能尚未赋值（UMLCanvas 初始化会回调一次）
     if (!this.canvas) return;
     const doc = this.state.getDocument();
-    this.statusEl.textContent = `${doc.nodes.length} 个图形 · ${doc.edges.length} 条连线`;
+    const tool = this.canvas.getTool();
+    if (tool === "connect") {
+      this.statusEl.textContent = CONNECTOR_TOOL.hint;
+    } else if (tool === "select") {
+      this.statusEl.textContent = `${doc.nodes.length} 个图形 · ${doc.edges.length} 条连线`;
+    } else {
+      const shape = SHAPE_GROUPS.flatMap(({ items }) => items).find(({ kind }) => kind === tool);
+      this.statusEl.textContent = `单击放置${shape?.label ?? "图形"}，或拖动绘制`;
+    }
     this.zoomLabel.textContent = `${Math.round(this.canvas.getZoom() * 100)}%`;
   }
 
   /* ================= 保存 / 关闭 ================= */
 
   private async save(): Promise<boolean> {
+    this.props.flushPending();
+    this.canvas.commitInlineEdit();
     this.saveBtn.disabled = true;
     this.saveBtn.textContent = "保存中…";
     try {
@@ -381,6 +409,8 @@ export class UmlEditorDialog {
 
   private async requestClose(): Promise<void> {
     if (this.closed) return;
+    this.props.flushPending();
+    this.canvas.commitInlineEdit();
     if (!this.state.isDirty()) {
       this.options.onCancel?.();
       this.destroy();
@@ -397,6 +427,7 @@ export class UmlEditorDialog {
     if (this.closed) return;
     this.closed = true;
     document.removeEventListener("keydown", this.onGlobalKeyDown, true);
+    this.props.cancelPending();
     this.canvas.destroy();
     this.dom.remove();
   }

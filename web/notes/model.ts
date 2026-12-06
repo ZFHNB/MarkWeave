@@ -13,6 +13,7 @@
  */
 
 import { fuzzyTextScore, normalizeSearch } from "../../src/search/fuzzy";
+import type { BrowserOriginal } from "../../src/workspace/imported-source";
 
 export interface Note {
   id: string;
@@ -29,12 +30,14 @@ export interface Note {
   revision: number;
   /** 被归档的笔记不在主列表显示 */
   archived: boolean;
+  original?: BrowserOriginal;
 }
 
 export interface NoteInput {
   title?: string;
   content?: string;
   tags?: string[];
+  original?: BrowserOriginal;
 }
 
 /** 新建一篇笔记（不触碰存储） */
@@ -50,6 +53,7 @@ export function createNote(input: NoteInput = {}, now = Date.now()): Note {
     updatedAt: now,
     revision: 1,
     archived: false,
+    ...(input.original ? { original: input.original } : {}),
   };
 }
 

@@ -1,5 +1,6 @@
 import { useAiMode, modeToneClass, type AiModeInfo } from "../../lib/aiMode";
 import { cn } from "../../lib/utils";
+import { ProviderIcon } from "./ProviderIcon";
 
 export function AiModeBadge({
   info,
@@ -21,17 +22,21 @@ export function AiModeBadge({
       )}
       title={mode.hover}
     >
-      <span
-        aria-hidden="true"
-        className={cn(
-          "h-1.5 w-1.5 shrink-0 rounded-full",
-          mode.mode === "unavailable"
-            ? "bg-[var(--danger)]"
-            : mode.mode === "local-demo"
-              ? "bg-[var(--text-muted)]"
-              : "bg-[var(--accent)]",
-        )}
-      />
+      {mode.mode === "custom" && mode.providerId !== undefined ? (
+        <ProviderIcon id={mode.providerId} size={12} className="shrink-0" />
+      ) : (
+        <span
+          aria-hidden="true"
+          className={cn(
+            "h-1.5 w-1.5 shrink-0 rounded-full",
+            mode.mode === "unavailable"
+              ? "bg-[var(--danger)]"
+              : mode.mode === "local-demo"
+                ? "bg-[var(--text-muted)]"
+                : "bg-[var(--accent)]",
+          )}
+        />
+      )}
       <span className="truncate">{short ? mode.compact : mode.badge}</span>
     </span>
   );

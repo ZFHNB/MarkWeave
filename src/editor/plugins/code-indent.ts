@@ -66,7 +66,8 @@ export function createCodeIndentPlugin(options: CodeIndentOptions): Plugin {
           return true;
         }
 
-        // Shift-Tab：删除行首至多 size 个空格，或一个制表符
+        // Shift-Tab：删除行首至多 size 个空格或一个制表符；
+        // 若光标位于行中紧邻缩进空格/制表符右侧且行首无缩进，同步支持对称回退删除
         let tr = state.tr;
         const starts = selectedLineStarts(parent, $from.parentOffset, $to.parentOffset);
         const text = parent.textContent;
@@ -78,6 +79,23 @@ export function createCodeIndentPlugin(options: CodeIndentOptions): Plugin {
             : rest.length - rest.replace(/^ +/, "").length;
           if (removable > 0) {
             tr = tr.delete($from.start() + startOffset, $from.start() + startOffset + removable);
+          }
+        }
+        if (!tr.docChanged && state.selection.empty) {
+          const lineStartOffset = starts[0] ?? 0;
+          const cursorOffset = $from.parentOffset;
+          if (cursorOffset > lineStartOffset) {
+            const before = text.slice(Math.max(lineStartOffset, cursorOffset - size), cursorOffset);
+            let inlineRemovable = 0;
+            if (before.endsWith("\t")) {
+              inlineRemovable = 1;
+            } else {
+              const trailingSpaces = / +$/.exec(before);
+              if (trailingSpaces) inlineRemovable = trailingSpaces[0].length;
+            }
+            if (inlineRemovable > 0) {
+              tr = tr.delete($from.pos - inlineRemovable, $from.pos);
+            }
           }
         }
         if (!tr.docChanged) return false;

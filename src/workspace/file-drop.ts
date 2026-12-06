@@ -10,7 +10,7 @@
  */
 
 /** 允许直接作为文档打开的扩展名 */
-export const DROPPABLE_EXTENSIONS = [".md", ".markdown", ".mdown", ".mkd", ".txt"];
+export const DROPPABLE_EXTENSIONS = [".md", ".markdown", ".mdown", ".mkd", ".txt", ".mw"];
 
 /** 可交给 MinerU 解析为 Markdown 的扩展名 */
 export const PDF_EXTENSIONS = [".pdf"];

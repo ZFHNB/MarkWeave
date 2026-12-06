@@ -1,6 +1,7 @@
 import { Plugin, PluginKey } from "prosemirror-state";
 import { Decoration, DecorationSet } from "prosemirror-view";
 import type { Node as PMNode } from "prosemirror-model";
+import { decodeLocalPath, fileUrlToLocalPath, isAbsoluteLocalPath, toLocalAppUrl } from "../../platform/local-file-url";
 
 /**
  * 图片相对路径解析（对标 Typora 的 typora-root-url）。
@@ -20,7 +21,7 @@ export interface ImageResolveOptions {
 function dirname(filePath: string): string {
   const normalized = filePath.replace(/\\/g, "/");
   const index = normalized.lastIndexOf("/");
-  return index === -1 ? "" : normalized.slice(0, index);
+  return index === -1 ? "" : normalized.slice(0, index + 1);
 }
 
 /** 把 Markdown 图片 src 解析为可加载的 URL */
@@ -31,50 +32,28 @@ export function resolveImageSrc(
   isDesktop: boolean
 ): string {
   if (!src) return src;
-  if (/^(?:https?:|data:|blob:)/i.test(src)) return src;
-  // 已是 app:// 的本地通道，原样使用
-  if (/^app:\/\//i.test(src)) return src;
-  // file:// 写法（老文档 / HTML 语法插入）转成 app:// 的本地通道
-  if (/^file:\/\//i.test(src)) {
-    if (!isDesktop) return src;
-    const p = decodeURI(src.replace(/^file:\/\/\/?/i, "")).replace(/^\/([a-zA-Z]:)/, "$1");
-    return `app://markweave/__local/${p.replace(/^\/+/, "")}`;
-  }
   if (src.startsWith("#")) return src;
-
-  let base: string | null = null;
-  if (rootUrl && src.startsWith("/")) {
-    base = rootUrl.replace(/\/$/, "");
-  } else if (documentPath) {
-    base = dirname(documentPath);
+  if (/^file:\/\//i.test(src)) {
+    const path = isDesktop ? fileUrlToLocalPath(src) : null;
+    return path ? toLocalAppUrl(path) : src;
   }
-
-  if (!base) return src;
-
-  const combined = src.startsWith("/") && rootUrl
-    ? `${base}${src}`
-    : `${base}/${src.replace(/^\.\//, "")}`;
-
-  // 网络地址保持原样，只折叠路径中重复的斜杠
-  if (/^https?:\/\//i.test(combined)) {
-    return combined.replace(/([^:])\/{2,}/g, "$1/");
+  if (/^[a-z][a-z\d+.-]*:/i.test(src) && !/^[a-z]:[\\/]/i.test(src)) return src;
+  if (rootUrl && /^https?:\/\//i.test(rootUrl) && /^\/[^/]/.test(src)) {
+    return `${rootUrl.replace(/\/+$/, "")}${src}`;
   }
+  if (!isDesktop) return src;
 
-  const cleaned = combined.replace(/\/{2,}/g, "/").replace(/^(\w):\//, "$1:/");
-
-  // root URL 本身是网络地址时直接返回
-  if (/^(?:https?:|data:|blob:)/i.test(cleaned)) return cleaned;
-
-  if (isDesktop) {
-    // 走 app:// 的 __local/ 通道读取本地图片。
-    //
-    // 不能直接用 file://：页面本身从 app:// 加载，Chromium 会拦截跨协议
-    // 的 file:// 请求，文档里的相对路径图片会全部"无法加载"。
-    // 主进程在 app:// 处理器里识别 __local/ 前缀并从磁盘读取。
-    const absolute = cleaned.replace(/^\/+/, "");
-    return `app://markweave/__local/${absolute}`;
+  const localSrc = decodeLocalPath(src).replace(/\\/g, "/");
+  const directory = documentPath ? dirname(documentPath) : "";
+  const join = (base: string, relative: string) =>
+    `${base.replace(/[\\/]$/, "")}/${relative.replace(/^\.\/|^\//, "")}`;
+  if (rootUrl && /^\/[^/]/.test(localSrc)) {
+    const base = /^file:\/\//i.test(rootUrl) ? fileUrlToLocalPath(rootUrl) : rootUrl;
+    const root = base && (isAbsoluteLocalPath(base) ? base : directory ? join(directory, base) : null);
+    if (root) return toLocalAppUrl(join(root, localSrc));
   }
-  return src;
+  if (isAbsoluteLocalPath(localSrc)) return toLocalAppUrl(localSrc);
+  return isAbsoluteLocalPath(directory) ? toLocalAppUrl(join(directory, localSrc)) : src;
 }
 
 /** 从文档的 YAML front matter 中读取 typora-root-url */

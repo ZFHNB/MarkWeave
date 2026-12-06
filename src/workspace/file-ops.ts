@@ -42,9 +42,15 @@ export function isValidFileName(name: string): boolean {
   return true;
 }
 
-export function normalizeMarkdownFileName(name: string): string {
+export function normalizeMarkdownFileName(name: string, format: "md" | "mw" = "md"): string {
   const trimmed = name.trim();
   if (!trimmed) return "";
+  if (format === "mw") {
+    const hasMwSuffix = /\.mw$/i.test(trimmed);
+    const stem = hasMwSuffix ? trimmed.slice(0, -3) : stripExtension(trimmed);
+    if (!isValidFileName(stem)) return "";
+    return hasMwSuffix ? trimmed : `${stem}.mw`;
+  }
   return /\.(md|markdown|mdown|mkd|txt)$/i.test(trimmed) ? trimmed : `${trimmed}.md`;
 }
 

@@ -59,6 +59,24 @@ export function rememberLastFolder(root: string | null): void {
   }
 }
 
+/** 判断在「在侧边栏中显示」时是否需要把当前文件的父目录挂载为工作区 */
+export function shouldMountParentFolder(
+  workspaceRoot: string | null,
+  filePath: string | null | undefined
+): string | null {
+  if (!filePath) return null;
+  const normalizedFile = filePath.replace(/\\/g, "/");
+  const idx = normalizedFile.lastIndexOf("/");
+  if (idx < 0) return null;
+  const parentDir = filePath.slice(0, idx) || "/";
+
+  if (!workspaceRoot) return parentDir;
+  const normRoot = workspaceRoot.replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
+  const normFile = normalizedFile.toLowerCase();
+  if (normFile.startsWith(`${normRoot}/`)) return null;
+  return parentDir;
+}
+
 /** 打开文件夹（仅桌面版）；Web 版返回 null */
 export async function openFolderWorkspace(): Promise<FolderWorkspace | null> {
   const api = getDesktopAPI();

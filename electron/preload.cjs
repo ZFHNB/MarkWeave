@@ -4,7 +4,7 @@ const { contextBridge, ipcRenderer, webUtils } = require("electron");
 
 contextBridge.exposeInMainWorld("markweave", {
   isDesktop: true,
-  openFile: () => ipcRenderer.invoke("file:open-dialog"),
+  openFile: (options) => ipcRenderer.invoke("file:open-dialog", options),
   /**
    * 取拖入文件的磁盘路径。
    *
@@ -21,6 +21,7 @@ contextBridge.exposeInMainWorld("markweave", {
   },
   saveFile: (payload) => ipcRenderer.invoke("file:save", payload),
   readFile: (filePath, maxBytes) => ipcRenderer.invoke("file:read", filePath, maxBytes),
+  readInkCompanion: (filePath) => ipcRenderer.invoke("file:read-ink-companion", filePath),
   readImage: (filePath) => ipcRenderer.invoke("file:read-image", filePath),
   copyImage: (payload) => ipcRenderer.invoke("image:copy", payload),
   saveImageAs: (payload) => ipcRenderer.invoke("image:save-as", payload),
@@ -35,6 +36,13 @@ contextBridge.exposeInMainWorld("markweave", {
   revealInFolder: (filePath) => ipcRenderer.invoke("file:reveal", filePath),
   openFolder: () => ipcRenderer.invoke("workspace:open-folder"),
   listFolder: (rootDir) => ipcRenderer.invoke("workspace:list-files", rootDir),
+  getLaunchTarget: () => ipcRenderer.invoke("workspace:get-launch-target"),
+  onOpenFolder: (callback) => {
+    if (typeof callback !== "function") return () => {};
+    const subscription = (_event, dirPath) => callback(dirPath);
+    ipcRenderer.on("workspace:open-dir", subscription);
+    return () => ipcRenderer.removeListener("workspace:open-dir", subscription);
+  },
   watchWorkspace: (rootDir) => ipcRenderer.invoke("workspace:watch", rootDir),
   onWorkspaceChanged: (callback) => {
     const subscription = (_event, change) => callback(change);

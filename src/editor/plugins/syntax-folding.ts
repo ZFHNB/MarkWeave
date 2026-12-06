@@ -1,20 +1,18 @@
-import { Plugin, PluginKey } from "prosemirror-state";
+import { Plugin, PluginKey, TextSelection } from "prosemirror-state";
 import type { Node as PMNode } from "prosemirror-model";
 import { Decoration, DecorationSet, type EditorView } from "prosemirror-view";
+import katex from "katex";
 
 export const syntaxFoldingKey = new PluginKey("syntaxFolding");
 
 /**
  * Typora 核心机制：光标驱动的语法折叠与显现插件 (Inline Syntax Folding)
  * 1. 块级语法符号（标题的 # 符号、引用标记）在折叠态隐藏，光标进入块时显现
- * 2. 行内样式符号（加粗 **、斜体 *、删除线 ~~、行内代码 `、链接 []()）在光标离开时折叠，进入时展开
+ * 2. 行内样式符号（加粗 **、斜体 *、删除线 ~~、行内代码 `、链接 []()、行内公式 $）在光标离开时折叠，进入时展开
+ * 3. 行内公式 `$...$` 在光标离开时实时渲染为 KaTeX 矢量排版；出错时提供清晰角标/悬停报错说明
  *
- * 与 Typora 一致：编辑器失去焦点时（例如点击正文左右两侧的空白区域），
- * 所有块都回到“解析后”的纯净排版形态，隐藏 Markdown 标记符号。
- *
- * 性能：拖拽选区会连续触发选区变化。若每次都遍历整篇文档并新建 DOM，
- * 中等长度文档单次约 30–40ms，拖选明显掉帧。这里按顶层块缓存"折叠态"装饰
- * （与光标位置无关），仅对光标命中的少数块按需重建。
+ * 性能：对不可变 block PMNode 使用 WeakMap 缓存行内公式扫描结果，
+ * 避免无公式的大文档在拖拽选区时遍历子孙节点。
  */
 
 export interface SyntaxFoldingOptions {
@@ -32,6 +30,93 @@ const CAPTION_MARKS: Record<string, [string, string]> = {
   subscript: ["~", "~"],
   inline_math: ["$", "$"],
 };
+
+interface InlineMathEntry {
+  relStart: number;
+  relEnd: number;
+  formula: string;
+}
+
+const inlineMathCache = new WeakMap<PMNode, InlineMathEntry[]>();
+const EMPTY_MATH_ENTRIES: InlineMathEntry[] = [];
+
+function getBlockInlineMath(block: PMNode): InlineMathEntry[] {
+  const cached = inlineMathCache.get(block);
+  if (cached) return cached;
+
+  let entries: InlineMathEntry[] | null = null;
+  block.descendants((node, offset) => {
+    if (!node.isText) return;
+    const mathMark = node.marks.find((m) => m.type.name === "inline_math");
+    if (!mathMark) return;
+    const formula = node.text || String(mathMark.attrs.formula || "");
+    if (!formula) return;
+    if (!entries) entries = [];
+    entries.push({
+      relStart: offset,
+      relEnd: offset + node.nodeSize,
+      formula,
+    });
+  });
+
+  const resolved = entries ?? EMPTY_MATH_ENTRIES;
+  inlineMathCache.set(block, resolved);
+  return resolved;
+}
+
+export function formatKatexErrorMessage(err: unknown): string {
+  const raw = err instanceof Error ? err.message : String(err || "公式语法错误");
+  const stripped = raw.replace(/^KaTeX parse error:\s*/i, "");
+  if (/Expected\s*'\}'/i.test(stripped)) return `缺少闭合大括号 }（${stripped}）`;
+  if (/Expected\s*'\]'/i.test(stripped)) return `缺少闭合中括号 ]（${stripped}）`;
+  if (/Undefined control sequence/i.test(stripped)) return `未定义的 LaTeX 命令（${stripped}）`;
+  if (/Extra\s*close brace|\}/i.test(stripped) && /unexpected/i.test(stripped)) {
+    return `多余的闭合括号 }（${stripped}）`;
+  }
+  return stripped;
+}
+
+export function renderInlineMathWidget(
+  formula: string,
+  absStart: number
+): (view: EditorView) => HTMLElement {
+  return (view: EditorView) => {
+    const el = document.createElement("span");
+    el.className = "md-inline-math-rendered";
+    el.setAttribute("data-formula", formula);
+
+    try {
+      el.innerHTML = katex.renderToString(formula, {
+        displayMode: false,
+        throwOnError: true,
+      });
+      el.title = `$${formula}$ · 点击编辑公式`;
+    } catch (err) {
+      const reason = formatKatexErrorMessage(err);
+      el.classList.add("is-error");
+      el.title = `行内公式语法错误：${reason}`;
+      const badge = document.createElement("span");
+      badge.className = "md-inline-math-err-badge";
+      badge.textContent = "!";
+      const code = document.createElement("span");
+      code.className = "md-inline-math-err-text";
+      code.textContent = formula;
+      el.appendChild(code);
+      el.appendChild(badge);
+    }
+
+    el.addEventListener("mousedown", (e) => {
+      e.preventDefault();
+      const target = Math.min(absStart + 1, view.state.doc.content.size);
+      view.dispatch(
+        view.state.tr.setSelection(TextSelection.near(view.state.doc.resolve(target)))
+      );
+      view.focus();
+    });
+
+    return el;
+  };
+}
 
 function linkMarkers(attrs: Record<string, any>): [string, string] {
   if (attrs.reference) {
@@ -51,7 +136,34 @@ function metaSpan(className: string, text: string, visible: boolean): HTMLSpanEl
   return el;
 }
 
-/** 折叠态：整块所有标记都隐藏，结果与光标位置无关，可安全缓存 */
+function pushCollapsedInlineMath(
+  decorations: Decoration[],
+  block: PMNode,
+  blockStart: number,
+  from: number,
+  to: number,
+  checkCaret: boolean
+): void {
+  const mathEntries = getBlockInlineMath(block);
+  if (mathEntries.length === 0) return;
+
+  for (const entry of mathEntries) {
+    const absStart = blockStart + 1 + entry.relStart;
+    const absEnd = blockStart + 1 + entry.relEnd;
+    const near = checkCaret && from <= absEnd + 1 && to >= absStart - 1;
+    if (near) continue;
+
+    decorations.push(
+      Decoration.inline(absStart, absEnd, {
+        class: "md-inline-math-source-hidden",
+      }),
+      Decoration.widget(absStart, renderInlineMathWidget(entry.formula, absStart), {
+        side: -1,
+      })
+    );
+  }
+}
+
 /** 展开态：标题井号常显，行内标记只在光标附近显现 */
 function buildExpandedDecorations(
   block: PMNode,
@@ -90,9 +202,40 @@ function buildExpandedDecorations(
       const endPos = pos + node.nodeSize;
       const near = from <= endPos + 1 && to >= startPos - 1;
 
-      // 光标正好停在标记文字的一端时，把该侧的标记隐藏掉。
-      // 否则光标会被画在不可编辑 widget 的内侧，看起来像"移不过去"；
-      // 与 Typora 一致：光标所在的那一端不需要显示标记。
+      if (mark.type.name === "inline_math") {
+        const formula = node.text || String(mark.attrs.formula || "");
+        if (!near) {
+          decorations.push(
+            Decoration.inline(startPos, endPos, {
+              class: "md-inline-math-source-hidden",
+            }),
+            Decoration.widget(startPos, renderInlineMathWidget(formula, startPos), {
+              side: -1,
+            })
+          );
+          continue;
+        }
+        // 光标进入行内公式编辑态时，校验当前源码并在闭合 `$` 旁显示报错角标
+        try {
+          katex.renderToString(formula, { displayMode: false, throwOnError: true });
+        } catch (err) {
+          const reason = formatKatexErrorMessage(err);
+          decorations.push(
+            Decoration.widget(
+              endPos,
+              () => {
+                const warn = document.createElement("span");
+                warn.className = "md-inline-math-err-badge is-inline";
+                warn.textContent = "!";
+                warn.title = `公式语法错误：${reason}`;
+                return warn;
+              },
+              { side: 1 }
+            )
+          );
+        }
+      }
+
       const caretAtStart = from === startPos && to === startPos;
       const caretAtEnd = from === endPos && to === endPos;
 
@@ -118,9 +261,8 @@ export function createSyntaxFoldingPlugin(options: SyntaxFoldingOptions = {}) {
   let focused = true;
   /**
    * 构建装饰集。
-   *
-   * 只有光标命中的块才会生成装饰（展开态）；其余块折叠态零装饰，
-   * 因此这个函数对整篇文档的开销与「命中块数」成正比，而不是文档大小。
+   * 只有光标命中的块才会展开语法标记；其余块仅对含 `inline_math` 节点（O(1) WeakMap 命中）
+   * 渲染 KaTeX，维持大文档拖选性能。
    */
   const collect = (doc: PMNode, from: number, to: number): DecorationSet => {
     const useFolding = focused;
@@ -132,6 +274,8 @@ export function createSyntaxFoldingPlugin(options: SyntaxFoldingOptions = {}) {
       const touched = useFolding && from <= blockEnd && to >= blockStart;
       if (touched) {
         all.push(...buildExpandedDecorations(block, blockStart, from, to));
+      } else {
+        pushCollapsedInlineMath(all, block, blockStart, from, to, useFolding);
       }
     });
 

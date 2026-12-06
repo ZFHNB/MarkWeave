@@ -108,6 +108,74 @@ export function extractiveSummary(
   return `**主题**：${truncate(sentences[0] ?? note.title, 80)}\n\n${bullets.join("\n")}${outline}`;
 }
 
+const SUMMARY_INTENT_RE =
+  /总结|概括|摘要|要点|核心|主要|结构|亮点|梳理|提炼|讲了什么|大纲|概览|\bsummar(?:y|ize|ise)\b|\boverview\b|\btakeaways?\b/i;
+
+export function isSummaryIntent(question: string): boolean {
+  return SUMMARY_INTENT_RE.test(question.trim());
+}
+
+/**
+ * 本地模式下针对「总结/概览」或关键词未命中场景的智能本地回复：
+ * 自动桥接本地抽取式摘要并附带可点击定位的原文引用。
+ */
+export function buildLocalFallbackAnswer(
+  question: string,
+  scoped: readonly Note[],
+  matchedChunks: readonly Chunk[],
+): { content: string; citations: Citation[] } | null {
+  const nonEmpty = scoped.filter((note) => note.content.trim().length > 0);
+  if (nonEmpty.length === 0) return null;
+
+  if (isSummaryIntent(question)) {
+    const picked = nonEmpty.slice(0, 3);
+    const citations: Citation[] = [];
+    const sections = picked.map((note, idx) => {
+      const summary = extractiveSummary(note, picked.length === 1 ? "long" : "medium");
+      const rawSnippet = truncate(stripMarkdown(note.content).replace(/\s+/g, " ").trim(), 220);
+      const citeIndex = idx + 1;
+      citations.push({
+        index: citeIndex,
+        chunkId: `${note.id}#0`,
+        noteId: note.id,
+        noteTitle: note.title || "未命名笔记",
+        text: rawSnippet || note.title || "笔记正文",
+        chunkText: note.content.slice(0, 600),
+        start: 0,
+        end: Math.min(note.content.length, 600),
+      });
+      return `**《${note.title || "未命名笔记"}》** [${citeIndex}]\n\n${summary}`;
+    });
+    return { content: sections.join("\n\n"), citations };
+  }
+
+  if (matchedChunks.length > 0) return null;
+
+  // 关键词完全未命中时，不冷漠报错，而是提取引用笔记的标题骨架与首段作为本地辅助线索
+  const citations: Citation[] = [];
+  const items = nonEmpty.slice(0, 3).map((note, idx) => {
+    const headings = headingsOf(note.content).slice(0, 4);
+    const firstSentence = sentencesOf(note.content)[0] || truncate(stripMarkdown(note.content), 120);
+    const citeIndex = idx + 1;
+    citations.push({
+      index: citeIndex,
+      chunkId: `${note.id}#0`,
+      noteId: note.id,
+      noteTitle: note.title || "未命名笔记",
+      text: truncate(stripMarkdown(note.content).replace(/\s+/g, " ").trim(), 200),
+      chunkText: note.content.slice(0, 400),
+      start: 0,
+      end: Math.min(note.content.length, 400),
+    });
+    const outline = headings.length > 0 ? ` · 章节：${headings.join(" / ")}` : "";
+    return `- **《${note.title || "未命名笔记"}》** [${citeIndex}]：${firstSentence}${outline}`;
+  });
+  return {
+    content: `本地模式下未匹配到完全一致的关键词，以下为当前引用笔记的结构与开篇摘要供参考：\n\n${items.join("\n")}`,
+    citations,
+  };
+}
+
 export function prepareSummaryMessages(
   note: Note,
   length: "short" | "medium" | "long",

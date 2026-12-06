@@ -24,6 +24,16 @@ describe("image src resolution", () => {
     );
   });
 
+  it("preserves encoded filenames in imported assets and encodes the document directory separately", () => {
+    const src = ".markweave-assets/mineru-ABC123/images/%E5%9B%BE%20%23%20100%25.png";
+    expect(resolveImageSrc(src, "D:/工作区 # 100%/note.md", null, true)).toBe(
+      "app://markweave/__local/D:/%E5%B7%A5%E4%BD%9C%E5%8C%BA%20%23%20100%25/" + src
+    );
+    expect(resolveImageSrc("image.png", "/home/user/note.md", null, true)).toBe(
+      "app://markweave/__local//home/user/image.png"
+    );
+  });
+
   it("uses typora-root-url for absolute-looking paths", () => {
     expect(
       resolveImageSrc("/blog/img/a.png", "D:/docs/note.md", "https://example.com/", true)

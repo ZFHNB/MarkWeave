@@ -13,8 +13,9 @@ const TOOLTIP_CLASS = "ty-info-tooltip";
 const BUTTON_CLASS = "ty-info-btn";
 const SHOWING_CLASS = "ty-info-btn-active";
 
-interface TooltipController {
+export interface TooltipController {
   destroy: () => void;
+  refresh: () => void;
 }
 
 export interface EnhanceOptions {
@@ -33,16 +34,23 @@ export function createInfoButton(text: string): HTMLButtonElement {
   return button;
 }
 
+function collectDescriptionText(nodes: HTMLElement[]): string {
+  return nodes
+    .map((node) => (node.textContent || "").trim())
+    .filter(Boolean)
+    .join(" ");
+}
+
 /**
- * 把 `root` 内所有 `.ty-settings-desc` 收进二级提示。
- * 返回的控制器用于解绑监听，避免模态框关闭后残留。
+ * 把 `root` 内平铺的说明文本（`.ty-settings-desc`、`.ty-settings-section-desc`、
+ * `.ty-export-option-desc` 及 `[data-info-tooltip]`）收进圆形 `?` 二级提示。
+ * 返回的控制器用于动态刷新与解绑监听，避免模态框关闭后残留。
  */
 export function enhanceSettingsDescriptions(
   root: HTMLElement,
   options: EnhanceOptions = {}
 ): TooltipController {
   const delay = options.hoverDelayMs ?? HOVER_DELAY_MS;
-  const rows = [...root.querySelectorAll<HTMLElement>(".ty-settings-row")];
 
   const tooltip = document.createElement("div");
   tooltip.className = TOOLTIP_CLASS;
@@ -76,6 +84,9 @@ export function enhanceSettingsDescriptions(
     clearTimer();
     const text = button.dataset.tooltip || "";
     if (!text) return;
+    if (activeButton && activeButton !== button) {
+      activeButton.classList.remove(SHOWING_CLASS);
+    }
     activeButton = button;
     button.classList.add(SHOWING_CLASS);
     tooltip.textContent = text;
@@ -99,40 +110,12 @@ export function enhanceSettingsDescriptions(
     tooltip.style.top = `${Math.round(Math.max(margin, top))}px`;
   };
 
-  for (const row of rows) {
-    const info = row.querySelector<HTMLElement>(".ty-settings-info");
-    const descs = info ? [...info.querySelectorAll<HTMLElement>(".ty-settings-desc")] : [];
-    if (!info || descs.length === 0) continue;
-
-    const text = descs
-      .map((node) => (node.textContent || "").trim())
-      .filter(Boolean)
-      .join(" ");
-    if (!text) {
-      descs.forEach((node) => node.remove());
-      continue;
-    }
-
-    const button = createInfoButton(text);
-    descs.forEach((node) => node.remove());
-
-    // 问号标紧贴标签右上角
-    const label = info.querySelector<HTMLElement>(".ty-settings-label");
-    if (label) {
-      const labelRow = document.createElement("div");
-      labelRow.className = "ty-settings-label-row";
-      label.replaceWith(labelRow);
-      labelRow.appendChild(label);
-      labelRow.appendChild(button);
-    } else {
-      info.appendChild(button);
-    }
-
-    const onRowEnter = () => {
+  const bindTarget = (target: HTMLElement, button: HTMLButtonElement) => {
+    const onTargetEnter = () => {
       clearTimer();
       timer = window.setTimeout(() => show(button), delay);
     };
-    const onRowLeave = (event: MouseEvent) => {
+    const onTargetLeave = (event: MouseEvent) => {
       const next = event.relatedTarget as Node | null;
       if (next && tooltip.contains(next)) return;
       if (pinned) return;
@@ -143,7 +126,7 @@ export function enhanceSettingsDescriptions(
     const onButtonClick = (event: MouseEvent) => {
       event.preventDefault();
       event.stopPropagation();
-      if (!tooltip.hidden && pinned) {
+      if (!tooltip.hidden && pinned && activeButton === button) {
         hide();
       } else {
         show(button);
@@ -151,20 +134,104 @@ export function enhanceSettingsDescriptions(
       }
     };
 
-    row.addEventListener("mouseenter", onRowEnter);
-    row.addEventListener("mouseleave", onRowLeave);
+    target.addEventListener("mouseenter", onTargetEnter);
+    target.addEventListener("mouseleave", onTargetLeave);
     button.addEventListener("mouseenter", onButtonEnter);
     button.addEventListener("focus", onButtonFocus);
     button.addEventListener("click", onButtonClick);
 
     cleanups.push(() => {
-      row.removeEventListener("mouseenter", onRowEnter);
-      row.removeEventListener("mouseleave", onRowLeave);
+      target.removeEventListener("mouseenter", onTargetEnter);
+      target.removeEventListener("mouseleave", onTargetLeave);
       button.removeEventListener("mouseenter", onButtonEnter);
       button.removeEventListener("focus", onButtonFocus);
       button.removeEventListener("click", onButtonClick);
     });
-  }
+  };
+
+  const enhance = () => {
+    // 1. 设置项信息块（常规设置行与表单字段说明）
+    for (const info of root.querySelectorAll<HTMLElement>(".ty-settings-info")) {
+      const descs = [...info.querySelectorAll<HTMLElement>(".ty-settings-desc")];
+      if (descs.length === 0) continue;
+
+      const text = collectDescriptionText(descs);
+      descs.forEach((node) => node.remove());
+      if (!text) continue;
+
+      const button = createInfoButton(text);
+      const label = info.querySelector<HTMLElement>(".ty-settings-label");
+      if (label) {
+        const labelRow = document.createElement("div");
+        labelRow.className = "ty-settings-label-row";
+        label.replaceWith(labelRow);
+        labelRow.appendChild(label);
+        labelRow.appendChild(button);
+      } else {
+        info.appendChild(button);
+      }
+
+      const target =
+        info.closest<HTMLElement>(".ty-settings-row, .mw-ai-field") ?? info;
+      bindTarget(target, button);
+    }
+
+    // 2. 分组标题紧随的说明段落（.ty-settings-section-title + .ty-settings-section-desc）
+    for (const title of root.querySelectorAll<HTMLElement>(".ty-settings-section-title")) {
+      const next = title.nextElementSibling as HTMLElement | null;
+      const inlineDescs = [...title.querySelectorAll<HTMLElement>(".ty-settings-section-desc")];
+      const descs = next?.classList.contains("ty-settings-section-desc")
+        ? [next, ...inlineDescs]
+        : inlineDescs;
+      if (descs.length === 0) continue;
+
+      const text = collectDescriptionText(descs);
+      descs.forEach((node) => node.remove());
+      if (!text) continue;
+
+      const button = createInfoButton(text);
+      title.appendChild(button);
+      bindTarget(title, button);
+    }
+
+    // 3. 选项卡片内的详解文案（.ty-export-option-card > ... > .ty-export-option-desc）
+    for (const card of root.querySelectorAll<HTMLElement>(".ty-export-option-card")) {
+      const descs = [...card.querySelectorAll<HTMLElement>(".ty-export-option-desc")];
+      if (descs.length === 0) continue;
+
+      const text = collectDescriptionText(descs);
+      descs.forEach((node) => node.remove());
+      if (!text) continue;
+
+      const button = createInfoButton(text);
+      const title = card.querySelector<HTMLElement>(".ty-export-option-title");
+      if (title) {
+        const badge = title.querySelector<HTMLElement>(".ty-badge-recommended");
+        if (badge) {
+          title.insertBefore(button, badge);
+        } else {
+          title.appendChild(button);
+        }
+      } else {
+        card.appendChild(button);
+      }
+
+      bindTarget(card, button);
+    }
+
+    // 4. 显式声明的提示图标容器（如对话框标题说明）
+    for (const host of root.querySelectorAll<HTMLElement>("[data-info-tooltip]")) {
+      const text = (host.dataset.infoTooltip || "").trim();
+      delete host.dataset.infoTooltip;
+      if (!text) continue;
+
+      const button = createInfoButton(text);
+      host.appendChild(button);
+      bindTarget(host, button);
+    }
+  };
+
+  enhance();
 
   const onTooltipEnter = () => clearTimer();
   const onTooltipLeave = () => {
@@ -178,6 +245,7 @@ export function enhanceSettingsDescriptions(
   document.addEventListener("keydown", onKeyDown);
 
   return {
+    refresh: enhance,
     destroy() {
       clearTimer();
       cleanups.forEach((fn) => fn());

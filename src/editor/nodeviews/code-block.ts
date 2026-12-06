@@ -1,15 +1,9 @@
 import { Node as PMNode } from "prosemirror-model";
 import { EditorView, type NodeView } from "prosemirror-view";
-import { loadMermaid } from "../diagram/mermaid-loader";
+import { MERMAID_POSITION_COMMENT, renderMermaidSvg } from "../diagram/mermaid-preview";
 import { MermaidInteractor } from "../diagram/mermaid-interactor";
+import { stripMermaidNodeLinks } from "../../diagram/diagram-index";
 import { LanguagePicker } from "../code/language-picker";
-import {
-  getMermaidThemePreference,
-  resolveMermaidTheme,
-} from "../../platform/mermaid-theme";
-
-// Mermaid 改为首次渲染时按需加载，避免拖慢启动
-let mermaidCounter = 0;
 
 export class CodeBlockView implements NodeView {
   dom: HTMLElement;
@@ -25,6 +19,7 @@ export class CodeBlockView implements NodeView {
   private copyBtn: HTMLButtonElement;
   private isEditingMermaid: boolean = false;
   private interactor: MermaidInteractor = new MermaidInteractor();
+  private mermaidRender: AbortController | null = null;
 
   constructor(node: PMNode, view: EditorView, getPos: () => number | undefined) {
     this.node = node;
@@ -245,10 +240,12 @@ export class CodeBlockView implements NodeView {
         this.preEl.style.display = "none";
         this.diagramContainer.style.display = "flex";
         this.copyBtn.textContent = "复制图片";
-        this.copyBtn.title = "复制图表高清图片到剪贴板 (PNG)";
+        this.copyBtn.title = "复制图表高清 PNG 图片";
         this.renderMermaid();
       }
     } else {
+      this.mermaidRender?.abort();
+      this.interactor.destroy();
       this.dom.classList.remove("md-mermaid-block");
       this.dom.classList.remove("is-editing");
       this.toggleModeBtn.style.display = "none";
@@ -491,32 +488,27 @@ export class CodeBlockView implements NodeView {
   }
 
   private async renderMermaid() {
+    this.mermaidRender?.abort();
+    const render = new AbortController();
+    this.mermaidRender = render;
     const codeText = this.node.textContent.trim();
     if (!codeText) {
-      this.diagramContainer.innerHTML = `<span class="md-diagram-placeholder">输入 Mermaid 图表语法 (如 graph TD; A-->B;)...</span>`;
+      this.interactor.destroy();
+      this.diagramContainer.innerHTML = `<span class="md-diagram-placeholder">输入 Mermaid 图表语法（如 graph TD; A-->B;）…</span>`;
       return;
     }
-
-    const uniqueId = `mermaid-svg-${++mermaidCounter}`;
-    const theme = resolveMermaidTheme(
-      getMermaidThemePreference(),
-      document.body.classList.contains("theme-night")
-    );
-
+    const mode = this.interactor.getPreviewMode();
     try {
-      const curve = this.interactor.detectCurveStyle(codeText);
-      const mermaid = await loadMermaid();
-      mermaid.initialize({
-        startOnLoad: false,
-        theme,
-        securityLevel: "loose",
-        fontFamily: "var(--font-family)",
-        flowchart: {
-          curve: curve || "basis",
-        },
+      const svg = await renderMermaidSvg(codeText, {
+        mode,
+        curve: this.interactor.detectCurveStyle(codeText),
+        signal: render.signal,
       });
-
-      const { svg } = await mermaid.render(uniqueId, codeText);
+      if (render.signal.aborted) return;
+      if (mode !== this.interactor.getPreviewMode()) {
+        void this.renderMermaid();
+        return;
+      }
       this.diagramContainer.innerHTML = svg;
 
       // 挂载可交互式拖拽与排版引擎
@@ -528,36 +520,40 @@ export class CodeBlockView implements NodeView {
           () => this.node.textContent,
           (newCode) => {
             const pos = this.getPos();
-            if (typeof pos === "number") {
-              const schema = this.view.state.schema;
-              const newCodeBlockNode = schema.nodes.code_block.create(
-                this.node.attrs,
-                newCode ? schema.text(newCode) : []
-              );
-              const tr = this.view.state.tr.replaceWith(pos, pos + this.node.nodeSize, newCodeBlockNode);
-              this.view.dispatch(tr);
-            }
-          }
+            if (typeof pos !== "number" || this.view.state.doc.nodeAt(pos) !== this.node) return false;
+            if (newCode === this.node.textContent) return true;
+            const schema = this.view.state.schema;
+            const newCodeBlockNode = schema.nodes.code_block.create(
+              this.node.attrs,
+              newCode ? schema.text(newCode) : []
+            );
+            const tr = this.view.state.tr.replaceWith(pos, pos + this.node.nodeSize, newCodeBlockNode);
+            this.view.dispatch(tr);
+            return true;
+          },
+          () => { void this.renderMermaid(); },
+          mode
         );
       }
-    } catch (err: any) {
+    } catch (err) {
+      if (render.signal.aborted) return;
       this.interactor.destroy();
-      // 移除 mermaid 可能在 body 注入的临时报错 DOM
-      const injectedError = document.getElementById("d" + uniqueId);
-      if (injectedError) injectedError.remove();
 
       this.diagramContainer.innerHTML = `
         <div class="md-diagram-error">
           <div style="font-weight: 600; margin-bottom: 4px;">⚠️ Mermaid 语法解析错误</div>
-          <div style="font-size: 12px; opacity: 0.8;">${err?.message || "语法格式无效"}</div>
+          <div class="md-diagram-error-detail" style="font-size: 12px; opacity: 0.8;"></div>
           <div style="margin-top: 6px; font-size: 11px; color: var(--primary-color);">点击此处改写源码</div>
         </div>
       `;
+      this.diagramContainer.querySelector(".md-diagram-error-detail")!.textContent =
+        err instanceof Error ? err.message : "语法格式无效";
     }
   }
 
   destroy() {
     if (this.renderTimeout) clearTimeout(this.renderTimeout);
+    this.mermaidRender?.abort();
     this.interactor.destroy();
     window.removeEventListener("theme-change", this.themeListener);
     window.removeEventListener("markweave-mermaid-theme-change", this.mermaidThemeListener);
@@ -573,11 +569,9 @@ export class CodeBlockView implements NodeView {
     this.picker.setValue(node.attrs.params || "");
 
     if (this.isMermaid()) {
-      // 提取去除位置元数据注释与画线风格 init 配置注释后的纯图表实质语法
       const stripNonStructural = (text: string) => {
-        return text
-          .replace(/%%\s*\{(?:typemark|markweave)_positions:.*?\}\s*%%\n?/g, "")
-          .replace(/%%\{init:\s*\{.*?\}\s*\}\s*%%\n?/gs, "")
+        return stripMermaidNodeLinks(text)
+          .replace(MERMAID_POSITION_COMMENT, "")
           .trim();
       };
       const cleanOld = stripNonStructural(oldText);
@@ -592,13 +586,8 @@ export class CodeBlockView implements NodeView {
         } else {
           this.renderMermaid();
         }
-      } else {
-        // 实质图表结构未变（仅位置元数据或连线风格配置变动）：
-        // 若外部、撤销重做或初始化改变了画线风格，直接调用 0ms 矢量引擎无缝重设，杜绝闪烁和回弹
-        const newCurve = this.interactor.detectCurveStyle(node.textContent);
-        if (this.interactor.activeCurveStyle !== newCurve) {
-          this.interactor.switchCurveStyle(newCurve);
-        }
+      } else if (oldText !== node.textContent) {
+        this.interactor.syncSavedLayout();
       }
     } else if (oldParams !== node.attrs.params) {
       this.updateViewMode();

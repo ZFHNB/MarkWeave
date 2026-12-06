@@ -67,7 +67,8 @@ function serializeInline(node: PMNode): string {
     } else if (child.type.name === "hard_break") {
       out += "<br />";
     } else if (child.type.name === "footnote_ref") {
-      out += `<sup class="footnote-ref">${escapeHtml(child.attrs.id || "")}</sup>`;
+      const id = child.attrs.id || "";
+      out += `<sup class="footnote-ref" data-footnote-id="${escapeHtml(id)}">[${escapeHtml(id)}]</sup>`;
     }
   });
   return out;

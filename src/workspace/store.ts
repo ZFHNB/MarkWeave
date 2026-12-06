@@ -8,6 +8,8 @@ export interface StoredDocument {
   updatedAt: number;
   dirty: boolean;
   filePath?: string;
+  format?: "mw";
+  inkCompanion?: boolean;
   temporary?: boolean;
   /**
    * 上次与磁盘一致时的编辑器内容（归一化后）。
@@ -129,6 +131,8 @@ export function parseWorkspace(raw: string | null): WorkspaceStateV1 | null {
       if (doc.filePath !== undefined && typeof doc.filePath !== "string") {
         return null;
       }
+      if (doc.format !== undefined && doc.format !== "mw") return null;
+      if (doc.inkCompanion !== undefined && typeof doc.inkCompanion !== "boolean") return null;
       if (doc.savedContent !== undefined && typeof doc.savedContent !== "string") {
         return null;
       }
@@ -171,7 +175,7 @@ export function isNewDocumentTitle(title: string): boolean {
 }
 
 export function nextNewDocumentTitle(titles: readonly string[]): string {
-  const used = new Set(titles.map((title) => title.replace(/\.(?:md|markdown)$/i, "")));
+  const used = new Set(titles.map((title) => title.replace(/\.(?:md|markdown|mw)$/i, "")));
   let title = TEMPORARY_DOCUMENT_TITLE;
   for (let index = 1; used.has(title); index++) title = `${TEMPORARY_DOCUMENT_TITLE} (${index})`;
   return title;
@@ -186,11 +190,11 @@ export function uniqueTitle(
     return baseTitle;
   }
 
-  const hasMdExt = /\.md$/i.test(baseTitle);
-  const baseName = hasMdExt ? baseTitle.slice(0, -3) : baseTitle;
+  const ext = /\.(?:md|mw)$/i.exec(baseTitle)?.[0];
+  const baseName = ext ? baseTitle.slice(0, -ext.length) : baseTitle;
   let index = 2;
   while (true) {
-    const candidate = `${baseName} (${index}).md`;
+    const candidate = `${baseName} (${index})${ext?.toLowerCase() === ".mw" ? ext : ".md"}`;
     if (!existingTitles.has(candidate)) {
       return candidate;
     }

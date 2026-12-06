@@ -7,6 +7,13 @@ const os = require("os");
 const { execFile } = require("child_process");
 const { buildMenuTemplate } = require("./menu.cjs");
 const { saveDocumentFile } = require("./document-save.cjs");
+const { readInkCompanion, renameDocumentWithInk } = require("./document-ink-storage.cjs");
+const {
+  buildMineruLocalArgs,
+  extractMineruZip,
+  readLocalMineruOutput,
+  saveMineruOutput,
+} = require("./mineru-output.cjs");
 const { embeddingModels } = require("./embedding-models.cjs");
 const { registerModelHandlers } = require("./model-ipc.cjs");
 const { migrateLegacyData } = require("./migrate-user-data.cjs");
@@ -91,17 +98,57 @@ function applyApplicationMenu() {
   Menu.setApplicationMenu(menu);
 }
 
+let pendingLaunchTarget = null;
+
 function findTargetFilePath(args) {
   if (!Array.isArray(args)) return null;
   for (const arg of args) {
-    if (typeof arg === "string" && !arg.startsWith("--")) {
-      const lower = arg.toLowerCase();
-      if (lower.endsWith(".md") || lower.endsWith(".markdown") || lower.endsWith(".txt")) {
+    if (typeof arg === "string" && !arg.startsWith("-")) {
+      if (/\.(?:md|markdown|mw|txt|pdf)$/i.test(arg)) {
         return path.resolve(arg);
       }
     }
   }
   return null;
+}
+
+/** 解析命令行启动参数：同时支持直接传入工作区文件夹路径或单个文档路径 */
+function findLaunchTarget(args) {
+  if (!Array.isArray(args)) return null;
+  const appPathNormalized = !app.isPackaged ? path.resolve(app.getAppPath()).toLowerCase() : "";
+  for (const arg of args) {
+    if (typeof arg !== "string" || !arg.trim() || arg.startsWith("-")) continue;
+    // 开发模式下 electron . / electron <app-dir> 会把应用根目录作为首参传入，跳过它
+    if (!app.isPackaged && (arg === "." || arg === "./" || arg === ".\\" || path.resolve(arg).toLowerCase() === appPathNormalized)) {
+      continue;
+    }
+    const resolved = path.resolve(arg);
+    try {
+      const stat = fs.statSync(resolved);
+      if (stat.isDirectory()) {
+        return { type: "folder", path: resolved };
+      }
+      if (stat.isFile()) {
+        if (/\.(?:md|markdown|mw|txt|pdf)$/i.test(resolved)) {
+          return { type: "file", path: resolved };
+        }
+      }
+    } catch {
+      if (/\.(?:md|markdown|mw|txt|pdf)$/i.test(arg)) {
+        return { type: "file", path: resolved };
+      }
+    }
+  }
+  return null;
+}
+
+function dispatchLaunchTarget(target) {
+  if (!target || !mainWindow || mainWindow.isDestroyed()) return;
+  if (target.type === "folder") {
+    mainWindow.webContents.send("workspace:open-dir", target.path);
+  } else if (target.type === "file") {
+    mainWindow.webContents.send("file:open-path", target.path);
+  }
 }
 
 const gotTheLock = app.requestSingleInstanceLock();
@@ -112,9 +159,13 @@ if (!gotTheLock) {
     if (mainWindow) {
       if (mainWindow.isMinimized()) mainWindow.restore();
       mainWindow.focus();
-      const filePath = findTargetFilePath(commandLine);
-      if (filePath) {
-        mainWindow.webContents.send("file:open-path", filePath);
+      const target = findLaunchTarget(commandLine.slice(1));
+      if (target) {
+        pendingLaunchTarget = target;
+        dispatchLaunchTarget(target);
+      } else {
+        const filePath = findTargetFilePath(commandLine);
+        if (filePath) mainWindow.webContents.send("file:open-path", filePath);
       }
     }
   });
@@ -133,12 +184,12 @@ if (!gotTheLock) {
           return serveEmbeddingAsset(decodedPath.slice("__embedding/".length), request.method);
         }
 
-        // app://markweave/__local/<绝对路径> —— 读取本地图片。
+        // app://markweave/__local/<绝对路径> —— 读取本地图片和 PDF。
         //
         // 页面从 app:// 加载，Chromium 会拦截它对 file:// 的请求，
         // 文档里的相对路径图片因此全部加载失败。这里复用同一个协议，
         // 用 __local/ 前缀区分"打包资源"与"磁盘文件"。
-        // 只放行图片类扩展名，避免变成任意文件读取通道。
+        // 只放行编辑器和原文预览所需的格式。
         if (decodedPath.startsWith("__local/")) {
           const LOCAL_MIME = {
             ".png": "image/png",
@@ -150,10 +201,12 @@ if (!gotTheLock) {
             ".bmp": "image/bmp",
             ".avif": "image/avif",
             ".ico": "image/x-icon",
+            ".pdf": "application/pdf",
           };
           let localPath = decodedPath.slice("__local/".length);
           // 去掉盘符前的多余斜杠：/D:/x → D:/x
-          localPath = localPath.replace(/^\/+/, "");
+          localPath = localPath.replace(/^\/+(?=[a-z]:\/)/i, "");
+          if (!path.isAbsolute(localPath)) return new Response("Forbidden", { status: 403 });
           const ext = path.extname(localPath).toLowerCase();
           const mime = LOCAL_MIME[ext];
           if (!mime) return new Response("Unsupported Media Type", { status: 415 });
@@ -162,7 +215,12 @@ if (!gotTheLock) {
             const data = await fs.promises.readFile(localPath);
             return new Response(data, {
               status: 200,
-              headers: { "Content-Type": mime, "Cache-Control": "max-age=60" },
+              headers: {
+                "Content-Type": mime,
+                "X-Content-Type-Options": "nosniff",
+                "Cache-Control": ext === ".pdf" ? "no-cache" : "max-age=60",
+                ...(ext === ".svg" ? { "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; sandbox" } : {}),
+              },
             });
           } catch (err) {
             console.error("[app:local] 读取失败:", localPath, err && err.code);
@@ -238,7 +296,8 @@ function createWindow() {
       preload: path.join(__dirname, "preload.cjs"),
       contextIsolation: true,
       nodeIntegration: false,
-      sandbox: true
+      sandbox: true,
+      plugins: true
     }
   });
 
@@ -279,21 +338,37 @@ function createWindow() {
     mainWindow.loadURL("app://markweave/index.html");
   }
 
-  const initialFilePath = findTargetFilePath(process.argv.slice(1));
-  if (initialFilePath) {
+  const initialTarget = findLaunchTarget(process.argv.slice(1));
+  if (initialTarget) {
+    pendingLaunchTarget = initialTarget;
     mainWindow.webContents.once("did-finish-load", () => {
-      mainWindow.webContents.send("file:open-path", initialFilePath);
+      dispatchLaunchTarget(initialTarget);
     });
+  } else {
+    const initialFilePath = findTargetFilePath(process.argv.slice(1));
+    if (initialFilePath) {
+      pendingLaunchTarget = { type: "file", path: initialFilePath };
+      mainWindow.webContents.once("did-finish-load", () => {
+        mainWindow.webContents.send("file:open-path", initialFilePath);
+      });
+    }
   }
 }
 
+ipcMain.handle("workspace:get-launch-target", async () => {
+  const target = pendingLaunchTarget;
+  pendingLaunchTarget = null;
+  return target;
+});
+
 // IPC Handlers
-ipcMain.handle("file:open-dialog", async () => {
+ipcMain.handle("file:open-dialog", async (_event, options) => {
   const result = await dialog.showOpenDialog(mainWindow, {
     title: "打开文件",
-    filters: [
-      { name: "Markdown / 文本 / PDF", extensions: ["md", "markdown", "txt", "pdf"] },
-      { name: "Markdown 文件", extensions: ["md", "markdown"] },
+    filters: options?.pdfOnly ? [{ name: "PDF 文件", extensions: ["pdf"] }] : [
+      { name: "MarkWeave / Markdown / 文本 / PDF", extensions: ["mw", "md", "markdown", "mdown", "mkd", "txt", "pdf"] },
+      { name: "MarkWeave 文档", extensions: ["mw"] },
+      { name: "Markdown 文件", extensions: ["md", "markdown", "mdown", "mkd"] },
       { name: "PDF 文件", extensions: ["pdf"] },
       { name: "所有文件", extensions: ["*"] }
     ],
@@ -306,7 +381,9 @@ ipcMain.handle("file:open-dialog", async () => {
 
   const selectedPath = result.filePaths[0];
   try {
-    const content = await fs.promises.readFile(selectedPath, "utf8");
+    const content = MARKDOWN_EXTENSIONS.has(path.extname(selectedPath).toLowerCase())
+      ? await fs.promises.readFile(selectedPath, "utf8")
+      : "";
     return { path: selectedPath, content };
   } catch (err) {
     console.error("Failed to read opened file:", err);
@@ -360,7 +437,9 @@ ipcMain.handle("file:read", async (_event, targetPath, maxBytes) => {
   }
 });
 
-const MARKDOWN_EXTENSIONS = new Set([".md", ".markdown", ".mdown", ".mkd", ".txt"]);
+ipcMain.handle("file:read-ink-companion", async (_event, targetPath) => readInkCompanion(targetPath));
+
+const MARKDOWN_EXTENSIONS = new Set([".md", ".markdown", ".mdown", ".mkd", ".txt", ".mw"]);
 
 /**
  * 把本地图片读成 data URL（二进制安全）。
@@ -600,11 +679,12 @@ ipcMain.handle("workspace:watch", ({ sender }, root) => {
 ipcMain.handle("file:write", async (_event, payload) => {
   if (!payload || typeof payload.path !== "string") return null;
   try {
+    await fs.promises.mkdir(path.dirname(payload.path), { recursive: true });
     await fs.promises.writeFile(payload.path, payload.content ?? "", "utf8");
     return { path: payload.path };
   } catch (err) {
     console.error("Failed to write file:", err);
-    return null;
+    return { path: null, error: err && err.code ? String(err.code) : String(err?.message || "WRITE_FAILED") };
   }
 });
 
@@ -702,20 +782,10 @@ ipcMain.handle("file:rename", async (_event, payload) => {
     return null;
   }
   try {
-    const target = await fs.promises.lstat(payload.to, { bigint: true }).catch((error) => {
-      if (error.code !== "ENOENT") throw error;
-      return null;
-    });
-    if (target) {
-      const source = await fs.promises.lstat(payload.from, { bigint: true });
-      const caseOnly = payload.from.toLowerCase() === payload.to.toLowerCase();
-      if (!caseOnly || !source.ino || target.ino !== source.ino || target.dev !== source.dev) {
-        return { error: "目标文件已存在" };
-      }
-    }
-    await fs.promises.rename(payload.from, payload.to);
+    await renameDocumentWithInk(payload.from, payload.to);
     return { path: payload.to };
   } catch (err) {
+    if (err?.code === "EEXIST") return { error: "目标文件已存在" };
     console.error("Failed to rename:", err);
     return { error: err?.code || "unknown" };
   }
@@ -987,6 +1057,27 @@ function mask(value) {
 
 const MINERU_LOCAL_CANDIDATES = ["mineru-kit", "mineru", "magic-pdf"];
 
+async function completeMineruImport(result, payload) {
+  const target = payload.output?.targetPath;
+  if (!target) return { ok: true, markdown: result.markdown };
+
+  if (!payload.output.askEachTime) {
+    try {
+      return { ok: true, ...await saveMineruOutput(result, payload.pdfPath, target) };
+    } catch (error) {
+      if (!["EACCES", "EPERM", "ENOENT", "ENOTDIR", "EROFS"].includes(error.code)) throw error;
+    }
+  }
+
+  const selected = await dialog.showSaveDialog(mainWindow, {
+    title: "保存解析结果",
+    defaultPath: target,
+    filters: [{ name: "Markdown 文件", extensions: ["md", "markdown"] }],
+  });
+  if (selected.canceled || !selected.filePath) return { ok: true, canceled: true };
+  return { ok: true, ...await saveMineruOutput(result, payload.pdfPath, selected.filePath, { overwrite: true }) };
+}
+
 function runCommand(command, args, timeoutMs = 15000) {
   return new Promise((resolve) => {
     execFile(
@@ -1043,23 +1134,21 @@ ipcMain.handle("mineru:parse-local", async (_event, payload) => {
   }
 
   const command = payload.command || "mineru-kit";
+  if (!MINERU_LOCAL_CANDIDATES.includes(command)) {
+    return { ok: false, error: "不支持的 MinerU 命令", kind: "local-not-ready" };
+  }
   let tmpDir = null;
 
   try {
     tmpDir = await fs.promises.mkdtemp(path.join(os.tmpdir(), "markweave-mineru-"));
     const base = path.basename(pdfPath).replace(/\.[^.]+$/, "");
-    const outPath = path.join(tmpDir, `${base}.md`);
-
-    let args;
-    if (command === "mineru-kit") {
-      args = ["parse", pdfPath, "-o", outPath];
-    } else if (command === "magic-pdf") {
-      args = ["-p", pdfPath, "-o", tmpDir, "-m", "auto"];
-    } else {
-      args = [pdfPath, "--pages", "all", "-o", outPath];
+    const timeout = payload.timeoutMs || 10 * 60 * 1000;
+    let result = await runCommand(command, buildMineruLocalArgs(command, payload.version, pdfPath, tmpDir, base), timeout);
+    if (!result.ok && command === "mineru-kit"
+      && /(?:no such option|unknown option|invalid value|unrecognized arguments).*--format/i.test(`${result.stderr}\n${result.stdout}`)) {
+      result = await runCommand(command, buildMineruLocalArgs(command, payload.version, pdfPath, tmpDir, base, false), timeout);
     }
 
-    const result = await runCommand(command, args, payload.timeoutMs || 10 * 60 * 1000);
     if (!result.ok) {
       return {
         ok: false,
@@ -1068,29 +1157,17 @@ ipcMain.handle("mineru:parse-local", async (_event, payload) => {
       };
     }
 
-    // 输出路径因命令而异，逐一尝试
-    const candidates = [
-      outPath,
-      path.join(tmpDir, base, `${base}.md`),
-      path.join(tmpDir, base, "auto", `${base}.md`),
-      path.join(tmpDir, base, `${base}.md`),
-      path.join(tmpDir, base, "ocr", `${base}.md`),
-    ];
-
-    for (const candidate of candidates) {
-      if (fs.existsSync(candidate)) {
-        const markdown = await fs.promises.readFile(candidate, "utf8");
-        return { ok: true, markdown, command, source: candidate };
-      }
-    }
-
-    return { ok: false, error: "解析完成但未找到 Markdown 输出", command };
+    const zipPath = path.join(tmpDir, "mineru.zip");
+    const output = fs.existsSync(zipPath)
+      ? extractMineruZip(await fs.promises.readFile(zipPath))
+      : await readLocalMineruOutput(tmpDir, base);
+    return { ...await completeMineruImport(output, payload), command };
   } catch (err) {
     console.error("本地 MinerU 解析失败:", err && err.message);
     return { ok: false, error: String(err && err.message ? err.message : err) };
   } finally {
     if (tmpDir) {
-      fs.promises.rm(tmpDir, { recursive: true, force: true }).catch(() => {});
+      await fs.promises.rm(tmpDir, { recursive: true, force: true }).catch(() => {});
     }
   }
 });
@@ -1185,12 +1262,11 @@ ipcMain.handle("mineru:parse-cloud", async (_event, payload) => {
       return { ok: false, error: "解析超时", kind: "network", retryable: true };
     }
 
-    // 4) 下载并解压 full.md
+    // 4) 下载并保存 Markdown 与其引用的图片
     const zipRes = await fetch(zipUrl);
+    if (!zipRes.ok) return { ok: false, error: `下载结果失败（HTTP ${zipRes.status}）`, kind: "network", retryable: true };
     const zipBuf = Buffer.from(await zipRes.arrayBuffer());
-    const markdown = await extractMarkdownFromZipBuffer(zipBuf);
-
-    return { ok: true, markdown, zipUrl };
+    return await completeMineruImport(extractMineruZip(zipBuf), payload);
   } catch (err) {
     const message = String(err && err.message ? err.message : err);
     return {
@@ -1209,59 +1285,6 @@ function classifyKind(code, status) {
   if (code === "-60018" || code === "-60019" || status === 429) return "quota";
   if (/^-6000[3-7]$/.test(code)) return "parse";
   return "unknown";
-}
-
-/**
- * 从 zip 字节里取出 full.md。
- * 主进程没有 DecompressionStream 的类型约束问题，直接用 zlib 解压。
- */
-async function extractMarkdownFromZipBuffer(buf) {
-  const zlib = require("zlib");
-
-  // 定位 EOCD
-  let eocd = -1;
-  for (let i = buf.length - 22; i >= 0 && i >= buf.length - 65558; i--) {
-    if (buf.readUInt32LE(i) === 0x06054b50) {
-      eocd = i;
-      break;
-    }
-  }
-  if (eocd < 0) throw new Error("结果包不是合法 zip");
-
-  const count = buf.readUInt16LE(eocd + 10);
-  let offset = buf.readUInt32LE(eocd + 16);
-
-  let chosen = null;
-  let fallback = null;
-
-  for (let i = 0; i < count; i++) {
-    if (buf.readUInt32LE(offset) !== 0x02014b50) break;
-    const method = buf.readUInt16LE(offset + 10);
-    const compSize = buf.readUInt32LE(offset + 20);
-    const nameLen = buf.readUInt16LE(offset + 28);
-    const extraLen = buf.readUInt16LE(offset + 30);
-    const commentLen = buf.readUInt16LE(offset + 32);
-    const localOffset = buf.readUInt32LE(offset + 42);
-    const name = buf.subarray(offset + 46, offset + 46 + nameLen).toString("utf8");
-
-    if (name.toLowerCase().endsWith(".md")) {
-      const localNameLen = buf.readUInt16LE(localOffset + 26);
-      const localExtraLen = buf.readUInt16LE(localOffset + 28);
-      const dataStart = localOffset + 30 + localNameLen + localExtraLen;
-      const raw = buf.subarray(dataStart, dataStart + compSize);
-      const text =
-        method === 0 ? raw.toString("utf8") : zlib.inflateRawSync(raw).toString("utf8");
-
-      if (/^full\.md$/i.test(name)) chosen = text;
-      else if (fallback === null) fallback = text;
-    }
-
-    offset += 46 + nameLen + extraLen + commentLen;
-  }
-
-  const result = chosen ?? fallback;
-  if (result === null) throw new Error("结果包中没有 Markdown 文件");
-  return result;
 }
 
 ipcMain.handle("pandoc:convert", async (_event, payload) => {

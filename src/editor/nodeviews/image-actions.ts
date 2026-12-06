@@ -1,3 +1,5 @@
+import { decodeLocalPath, fileUrlToLocalPath, isAbsoluteLocalPath } from "../../platform/local-file-url";
+
 /**
  * 图片上下文操作中的纯逻辑。
  *
@@ -12,7 +14,7 @@ export function classifyImageSrc(src: string): ImageSourceKind {
   if (!src) return "relative";
   if (/^data:/i.test(src)) return "data";
   if (/^https?:|^blob:/i.test(src)) return "remote";
-  if (/^file:\/\//i.test(src) || /^[a-zA-Z]:[\\/]/.test(src)) return "file";
+  if (/^file:\/\//i.test(src) || isAbsoluteLocalPath(src)) return "file";
   return "relative";
 }
 
@@ -27,17 +29,13 @@ export function resolveImageFilePath(src: string, documentPath: string | null): 
   if (kind === "data" || kind === "remote") return null;
 
   if (kind === "file") {
-    if (/^file:\/\//i.test(src)) {
-      const decoded = decodeURI(src.replace(/^file:\/\/\/?/i, ""));
-      return decoded.replace(/^\/([a-zA-Z]:)/, "$1");
-    }
-    return src;
+    return /^file:\/\//i.test(src) ? fileUrlToLocalPath(src) : decodeLocalPath(src);
   }
 
   // 相对路径：需要文档目录作为基准
   if (!documentPath) return null;
   const docDir = documentPath.replace(/\\/g, "/").replace(/\/[^/]*$/, "");
-  const clean = src.replace(/^\.\//, "");
+  const clean = decodeLocalPath(src.replace(/^\.\//, ""));
   return docDir ? `${docDir}/${clean}` : clean;
 }
 
@@ -66,7 +64,7 @@ export function imageFileName(src: string): string {
     return `pasted-image.${ext}`;
   }
   const clean = src.split("?")[0].split("#")[0];
-  const name = clean.replace(/\\/g, "/").split("/").pop() || "image.png";
+  const name = decodeLocalPath(clean).replace(/\\/g, "/").split("/").pop() || "image.png";
   return name || "image.png";
 }
 

@@ -8,6 +8,7 @@ export interface AiModeInfo {
   compact: string;
   hover: string;
   tone: "neutral" | "success" | "warning";
+  providerId?: string;
 }
 
 export function useAiMode(): AiModeInfo {
@@ -18,8 +19,16 @@ export function useAiMode(): AiModeInfo {
   if (providerMode === "demo") {
     return { mode: "local-demo", badge: "本地模式", compact: "本地", hover: "原文检索与抽取式摘要在本机运行", tone: "neutral" };
   }
+  const provider = providerForEndpoint(endpoint);
   return ready
-    ? { mode: "custom", badge: model, compact: model, hover: `${providerForEndpoint(endpoint)?.label ?? "自定义接口"} · ${model}`, tone: "success" }
+    ? {
+        mode: "custom",
+        badge: model,
+        compact: model,
+        hover: `${provider?.label ?? "自定义接口"} · ${model}`,
+        tone: "success",
+        providerId: provider?.id ?? "",
+      }
     : { mode: "unavailable", badge: "待配置", compact: "待配置", hover: "检查模型接口和名称", tone: "warning" };
 }
 

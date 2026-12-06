@@ -208,7 +208,9 @@ if (first === "--publish") {
   }
   await publishStage(path.join(stagingRoot, second));
 } else {
-  if (args.some((arg) => !["--dir", "--portable", "--stage-only"].includes(arg))) throw new Error("未知打包参数。");
-  const stage = await buildStage(!args.includes("--portable") || args.includes("--dir"), !args.includes("--dir") || args.includes("--portable"));
+  if (args.some((arg) => !["--dir", "--portable", "--all", "--stage-only"].includes(arg))) throw new Error("未知打包参数。");
+  const wantDir = !args.includes("--portable") || args.includes("--dir") || args.includes("--all");
+  const wantPortable = args.includes("--portable") || args.includes("--all");
+  const stage = await buildStage(wantDir, wantPortable);
   if (!args.includes("--stage-only")) await publishStage(stage);
 }

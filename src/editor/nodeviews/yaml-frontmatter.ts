@@ -57,12 +57,17 @@ export class YamlFrontmatterView implements NodeView {
 
     this.textarea = document.createElement("textarea");
     this.textarea.className = "md-yaml-input";
-    this.textarea.value = node.attrs.content || "";
-    this.textarea.style.display = "none";
+    const initialContent = node.attrs.content || "";
+    this.textarea.value = initialContent;
+    const startExpanded = !initialContent.trim();
+    this.collapsed = !startExpanded;
+    toggle.textContent = this.collapsed ? "展开" : "收起";
+    this.textarea.style.display = this.collapsed ? "none" : "block";
     this.textarea.spellcheck = false;
     this.textarea.addEventListener("mousedown", (e) => e.stopPropagation());
     this.textarea.addEventListener("input", () => {
       this.previewEl.textContent = this.summarize(this.textarea.value);
+      this.commit();
     });
     this.textarea.addEventListener("blur", () => this.commit());
     this.textarea.addEventListener("keydown", (e) => {
@@ -72,10 +77,14 @@ export class YamlFrontmatterView implements NodeView {
     });
 
     this.previewEl = preview;
-    this.previewEl.textContent = this.summarize(node.attrs.content || "");
+    this.previewEl.textContent = this.summarize(initialContent);
 
     this.dom.appendChild(header);
     this.dom.appendChild(this.textarea);
+
+    if (startExpanded) {
+      requestAnimationFrame(() => this.textarea.focus());
+    }
   }
 
   private previewEl: HTMLElement;

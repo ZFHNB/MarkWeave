@@ -5,6 +5,8 @@
  * 错误提示还是浏览器原生灰框」这种不一致。
  */
 
+import { enhanceSettingsDescriptions, type TooltipController } from "./settings-tooltip";
+
 /* ================= 基础工具 ================= */
 
 function focusables(root: HTMLElement): HTMLElement[] {
@@ -48,6 +50,8 @@ function trapFocus(container: HTMLElement, onEscape: () => void): () => void {
 
 export interface DialogOptions {
   title: string;
+  /** 标题旁圆形 `?` 图标展示的补充说明 */
+  titleInfo?: string;
   /** 正文，允许 HTML */
   body?: string;
   /** 底部按钮，从右往左排列 */
@@ -75,7 +79,17 @@ export interface DialogHandle {
   overlay: HTMLElement;
   /** 在对话框内查找元素 */
   query: <T extends HTMLElement = HTMLElement>(selector: string) => T | null;
+  /** 动态挂载内容后刷新 `?` 提示绑定 */
+  refreshTooltips: () => void;
   close: () => void;
+}
+
+function hasTooltipCandidates(root: HTMLElement): boolean {
+  return Boolean(
+    root.querySelector(
+      ".ty-settings-desc, .ty-settings-section-desc, .ty-export-option-desc, [data-info-tooltip]"
+    )
+  );
 }
 
 /**
@@ -103,11 +117,17 @@ export function openDialog(options: DialogOptions): DialogHandle {
         .join("")}</div>`
     : "";
 
+  const infoAttr = options.titleInfo
+    ? ` data-info-tooltip="${escapeHtml(options.titleInfo)}"`
+    : "";
+
   overlay.innerHTML = `
     <div class="ty-modal-card" role="dialog" aria-modal="true" aria-labelledby="ty-dialog-title"
          style="${options.maxWidth ? `max-width:${options.maxWidth}px;` : ""}">
       <div class="ty-modal-header ty-settings-header">
-        <div class="ty-modal-title" id="ty-dialog-title">${options.title}</div>
+        <div class="ty-modal-title-row"${infoAttr}>
+          <div class="ty-modal-title" id="ty-dialog-title">${options.title}</div>
+        </div>
         <button class="ty-modal-close" aria-label="关闭">&times;</button>
       </div>
       ${options.body ? `<div class="ty-dialog-body">${options.body}</div>` : ""}
@@ -117,10 +137,22 @@ export function openDialog(options: DialogOptions): DialogHandle {
 
   document.body.appendChild(overlay);
 
+  let tooltipController: TooltipController | null = null;
+  const refreshTooltips = () => {
+    if (tooltipController) {
+      tooltipController.refresh();
+    } else if (hasTooltipCandidates(overlay)) {
+      tooltipController = enhanceSettingsDescriptions(overlay);
+    }
+  };
+  refreshTooltips();
+
   let closed = false;
   const close = () => {
     if (closed) return;
     closed = true;
+    tooltipController?.destroy();
+    tooltipController = null;
     releaseTrap();
     overlay.remove();
     options.onClose?.();
@@ -152,6 +184,7 @@ export function openDialog(options: DialogOptions): DialogHandle {
     overlay,
     query: <T extends HTMLElement = HTMLElement>(selector: string) =>
       overlay.querySelector<T>(selector),
+    refreshTooltips,
     close,
   };
 }
@@ -274,6 +307,54 @@ export function toast(message: string, tone: ToastTone = "info", durationMs = 26
   }, durationMs);
 }
 
+/** 带单个撤销 / 快捷跳转动作按钮的轻提示 */
+export function toastWithAction(
+  message: string,
+  actionLabel: string,
+  onAction: () => void,
+  tone: ToastTone = "info",
+  durationMs = 5500
+): void {
+  const host = ensureToastHost();
+  const el = document.createElement("div");
+  el.className = `ty-toast ty-toast-${tone} ty-toast-has-action`;
+
+  const textSpan = document.createElement("span");
+  textSpan.className = "ty-toast-text";
+  textSpan.textContent = message;
+
+  const btn = document.createElement("button");
+  btn.type = "button";
+  btn.className = "ty-toast-action";
+  btn.textContent = actionLabel;
+
+  let dismissed = false;
+  const dismiss = () => {
+    if (dismissed) return;
+    dismissed = true;
+    el.classList.remove("is-visible");
+    window.setTimeout(() => el.remove(), 220);
+  };
+
+  let acted = false;
+  btn.addEventListener("click", (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    if (acted) return;
+    acted = true;
+    try {
+      onAction();
+    } finally {
+      dismiss();
+    }
+  });
+
+  el.append(textSpan, btn);
+  host.appendChild(el);
+  requestAnimationFrame(() => el.classList.add("is-visible"));
+  window.setTimeout(dismiss, durationMs);
+}
+
 /* ================= 下拉菜单 ================= */
 
 export interface MenuItem {
@@ -303,28 +384,70 @@ export function openMenu(anchor: HTMLElement, items: MenuItem[]): () => void {
   return openMenuAt(anchor.getBoundingClientRect(), items, anchor);
 }
 
+/** 跟踪各层级打开中的菜单关闭器，支持级联收起与全栈销毁 */
+const activeMenuClosers = new Map<number, () => void>();
+
+export function closeAllMenus(): void {
+  const levels = Array.from(activeMenuClosers.keys()).sort((a, b) => b - a);
+  for (const level of levels) {
+    activeMenuClosers.get(level)?.();
+  }
+}
+
 /**
  * 按视口坐标弹出菜单。
  *
- * 二级菜单需要这个：一级菜单在点击时已经关闭，锚点元素不复存在，
- * 只能记住它的矩形。
+ * 二级菜单支持保留父菜单并在右侧级联展开（menuLevel = parentLevel + 1）。
  *
  * @param align "start" 左对齐锚点（一级菜单）；"end" 右对齐（二级菜单展开在右侧）
+ * @param menuLevel 菜单层级（0 为根菜单，>0 为级联子菜单）
  */
 export function openMenuAt(
   rect: { left: number; right: number; top: number; bottom: number; width: number; height: number },
   items: MenuItem[],
   anchor?: HTMLElement,
-  align: "start" | "end" = "start"
+  align: "start" | "end" = "start",
+  menuLevel = 0
 ): () => void {
-  document.querySelector(".ty-menu-popup")?.remove();
-  document.querySelectorAll(".ty-menu-anchor-active").forEach((el) =>
-    el.classList.remove("ty-menu-anchor-active")
-  );
+  for (const [level, closer] of Array.from(activeMenuClosers.entries())) {
+    if (level >= menuLevel) {
+      closer();
+    }
+  }
+  document.querySelectorAll<HTMLElement>(".ty-menu-popup").forEach((el) => {
+    const elLevel = Number(el.dataset.menuLevel ?? "0");
+    if (elLevel >= menuLevel) el.remove();
+  });
+  if (menuLevel === 0) {
+    document.querySelectorAll(".ty-menu-anchor-active").forEach((el) =>
+      el.classList.remove("ty-menu-anchor-active")
+    );
+  }
 
   const menu = document.createElement("div");
   menu.className = "ty-menu-popup";
+  menu.dataset.menuLevel = String(menuLevel);
   menu.setAttribute("role", "menu");
+
+  let activeChildClose: (() => void) | null = null;
+  let activeSubmenuTrigger: HTMLButtonElement | null = null;
+  let submenuSwitchTimer: ReturnType<typeof setTimeout> | null = null;
+
+  const closeActiveChild = () => {
+    if (submenuSwitchTimer) {
+      clearTimeout(submenuSwitchTimer);
+      submenuSwitchTimer = null;
+    }
+    if (activeChildClose) {
+      const fn = activeChildClose;
+      activeChildClose = null;
+      fn();
+    }
+    if (activeSubmenuTrigger) {
+      activeSubmenuTrigger.setAttribute("aria-expanded", "false");
+      activeSubmenuTrigger = null;
+    }
+  };
 
   for (const item of items) {
     if (item.kind === "separator") {
@@ -356,53 +479,87 @@ export function openMenuAt(
     label.textContent = item.label ?? "";
     btn.appendChild(label);
 
+    // 有子菜单的项：鼠标悬停（150ms 延迟）即在右侧级联展开并保留父菜单显示，
+    // 支持点击即时展开以及方向键上下左右导航。
     if (item.submenu && item.submenu.length > 0) {
+      btn.setAttribute("aria-haspopup", "menu");
+      btn.setAttribute("aria-expanded", "false");
       const arrow = document.createElement("span");
-      arrow.className = "ty-menu-shortcut";
+      arrow.className = "ty-menu-arrow";
       arrow.textContent = "›";
       btn.appendChild(arrow);
-    } else if (item.shortcut) {
+
+      const openSubmenu = (focusFirst = false) => {
+        if (item.disabled) return;
+        if (activeSubmenuTrigger === btn && activeChildClose) {
+          if (focusFirst) {
+            const childMenu = document.querySelector<HTMLElement>(
+              `.ty-menu-popup[data-menu-level="${menuLevel + 1}"]`
+            );
+            childMenu?.querySelector<HTMLButtonElement>(".ty-menu-item:not(:disabled)")?.focus();
+          }
+          return;
+        }
+        closeActiveChild();
+        const btnRect = btn.getBoundingClientRect();
+        activeSubmenuTrigger = btn;
+        btn.setAttribute("aria-expanded", "true");
+        activeChildClose = openMenuAt(btnRect, item.submenu!, btn, "end", menuLevel + 1);
+        if (focusFirst) {
+          const childMenu = document.querySelector<HTMLElement>(
+            `.ty-menu-popup[data-menu-level="${menuLevel + 1}"]`
+          );
+          childMenu?.querySelector<HTMLButtonElement>(".ty-menu-item:not(:disabled)")?.focus();
+        }
+      };
+
+      btn.addEventListener("mouseenter", () => {
+        if (submenuSwitchTimer) clearTimeout(submenuSwitchTimer);
+        submenuSwitchTimer = setTimeout(() => {
+          submenuSwitchTimer = null;
+          openSubmenu(false);
+        }, 150);
+      });
+      btn.addEventListener("click", (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        if (submenuSwitchTimer) {
+          clearTimeout(submenuSwitchTimer);
+          submenuSwitchTimer = null;
+        }
+        openSubmenu(false);
+      });
+      btn.addEventListener("keydown", (event) => {
+        if (event.key === "ArrowRight" || event.key === "Enter" || event.key === " ") {
+          event.preventDefault();
+          event.stopPropagation();
+          openSubmenu(true);
+        }
+      });
+      menu.appendChild(btn);
+      continue;
+    }
+
+    if (item.shortcut) {
       const key = document.createElement("span");
       key.className = "ty-menu-shortcut";
       key.textContent = item.shortcut;
       btn.appendChild(key);
     }
 
-    // 有子菜单的项：鼠标悬停即展开（与 Typora / 系统菜单一致），
-    // 点击不关闭父菜单，避免"点一下才有菜单"的反直觉行为。
-    if (item.submenu && item.submenu.length > 0) {
-      let submenuClose: (() => void) | null = null;
-      let openTimer: ReturnType<typeof setTimeout> | null = null;
-
-      const openSubmenu = () => {
-        if (submenuClose) return;
-        const rect = btn.getBoundingClientRect();
-        submenuClose = openMenuAt(rect, item.submenu!, undefined, "end") ?? null;
-      };
-
-      btn.addEventListener("mouseenter", () => {
-        if (openTimer) clearTimeout(openTimer);
-        // 轻微延迟：快速划过时不会连弹多个子菜单
-        openTimer = setTimeout(openSubmenu, 80);
-      });
-      btn.addEventListener("mouseleave", () => {
-        if (openTimer) {
-          clearTimeout(openTimer);
-          openTimer = null;
-        }
-      });
-      btn.addEventListener("click", (event) => {
-        event.preventDefault();
-        openSubmenu();
-      });
-      menu.appendChild(btn);
-      continue;
-    }
+    btn.addEventListener("mouseenter", () => {
+      if (!activeChildClose) return;
+      if (submenuSwitchTimer) clearTimeout(submenuSwitchTimer);
+      submenuSwitchTimer = setTimeout(() => {
+        submenuSwitchTimer = null;
+        closeActiveChild();
+      }, 150);
+    });
 
     btn.addEventListener("click", () => {
-      // 记录本行位置，供二级菜单定位（一级菜单随后会被关闭）
+      // 记录本行位置，兼容旧接口调用
       itemRowRect = btn.getBoundingClientRect();
-      close();
+      closeAllMenus();
       item.onClick?.();
     });
     menu.appendChild(btn);
@@ -411,10 +568,10 @@ export function openMenuAt(
   document.body.appendChild(menu);
   anchor?.classList.add("ty-menu-anchor-active");
 
-  // 定位：一级菜单贴在按钮左下，二级菜单在右侧展开
+  // 定位：一级菜单贴在按钮左下，二级菜单紧邻父项右侧展开
   const menuRect = menu.getBoundingClientRect();
   let left = align === "end" ? rect.right + 2 : rect.left;
-  let top = align === "end" ? rect.top : rect.bottom + 4;
+  let top = align === "end" ? rect.top - 4 : rect.bottom + 4;
 
   if (left + menuRect.width > window.innerWidth - 8) {
     // 右侧放不下：翻到左边
@@ -429,33 +586,68 @@ export function openMenuAt(
   menu.style.top = `${top}px`;
 
   let closed = false;
-  const close = () => {
+  const close = (restoreFocus = false) => {
     if (closed) return;
     closed = true;
+    closeActiveChild();
+    if (activeMenuClosers.get(menuLevel) === close) {
+      activeMenuClosers.delete(menuLevel);
+    }
     menu.remove();
     anchor?.classList.remove("ty-menu-anchor-active");
+    if (menuLevel > 0) anchor?.setAttribute("aria-expanded", "false");
     document.removeEventListener("mousedown", onOutside, true);
     document.removeEventListener("keydown", onKey, true);
+    if (restoreFocus) anchor?.focus();
   };
 
+  activeMenuClosers.set(menuLevel, () => close(false));
+
   const onOutside = (event: MouseEvent) => {
-    if (menu.contains(event.target as Node) || anchor?.contains(event.target as Node)) return;
-    close();
+    const target = event.target as Element | null;
+    if (target?.closest?.(".ty-menu-popup") || anchor?.contains(target)) return;
+    closeAllMenus();
   };
   const onKey = (event: KeyboardEvent) => {
+    const deeperOpen = Array.from(activeMenuClosers.keys()).some((lv) => lv > menuLevel);
+    if (deeperOpen) return;
+
     if (event.key === "Escape") {
       event.preventDefault();
-      close();
+      close(true);
+      return;
+    }
+    if (event.key === "ArrowLeft" && menuLevel > 0) {
+      event.preventDefault();
+      close(true);
+      return;
+    }
+    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+      const enabled = Array.from(menu.querySelectorAll<HTMLButtonElement>(".ty-menu-item:not(:disabled)"));
+      if (enabled.length === 0) return;
+      event.preventDefault();
+      const idx = enabled.indexOf(document.activeElement as HTMLButtonElement);
+      const nextIdx =
+        event.key === "ArrowDown"
+          ? idx < 0
+            ? 0
+            : (idx + 1) % enabled.length
+          : idx <= 0
+            ? enabled.length - 1
+            : idx - 1;
+      enabled[nextIdx]?.focus();
     }
   };
 
   // 延后一拍，避免触发菜单的那次点击立刻把它关掉
   setTimeout(() => {
-    document.addEventListener("mousedown", onOutside, true);
-    document.addEventListener("keydown", onKey, true);
+    if (!closed) {
+      document.addEventListener("mousedown", onOutside, true);
+      document.addEventListener("keydown", onKey, true);
+    }
   }, 0);
 
-  return close;
+  return () => close(false);
 }
 
 /** 最近一次点击的菜单行位置，二级菜单据此对齐 */

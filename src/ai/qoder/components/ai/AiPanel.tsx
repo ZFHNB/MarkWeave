@@ -1,4 +1,4 @@
-import { useSyncExternalStore, type CSSProperties } from "react";
+import { useSyncExternalStore } from "react";
 import { semanticIndex, semanticStatusText } from "../../../../search/semantic-index";
 import { X } from "lucide-react";
 import type { AiTab } from "../../store/uiStore";
@@ -18,7 +18,6 @@ const TABS: Array<{ id: AiTab; label: string }> = [
 ];
 
 export function AiPanel() {
-  const aiOpen = useUiStore((state) => state.aiOpen);
   const aiTab = useUiStore((state) => state.aiTab);
   const setAiTab = useUiStore((state) => state.setAiTab);
   const setAiOpen = useUiStore((state) => state.setAiOpen);
@@ -32,12 +31,9 @@ export function AiPanel() {
     ? (semantic.limited ? "部分段落已建立语义索引" : "")
     : semanticStatusText(semantic);
 
-  if (!aiOpen) return null;
-
   return (
     <aside
       data-tour="ai-panel"
-      style={{ "--ai-width": `${aiWidth}px` } as CSSProperties}
       className={cn(
         "app-ai relative flex h-full min-h-0 w-[var(--ai-width)] shrink-0 flex-col border-l border-[var(--border-subtle)] bg-[var(--bg-base)]",
       )}

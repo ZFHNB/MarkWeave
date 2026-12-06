@@ -1,8 +1,5 @@
-import { loadMermaid } from "../editor/diagram/mermaid-loader";
+import { renderMermaidSvg } from "../editor/diagram/mermaid-preview";
 import type { Node as PMNode } from "prosemirror-model";
-import { resolveMermaidTheme, getMermaidThemePreference } from "../platform/mermaid-theme";
-
-let counter = 0;
 
 /** 收集文档中的 Mermaid 代码块（按文档顺序） */
 export function collectMermaidBlocks(doc: PMNode): string[] {
@@ -29,20 +26,10 @@ export async function renderMermaidForExport(
   const blocks = collectMermaidBlocks(doc);
   if (!blocks.length) return [];
 
-  const theme = resolveMermaidTheme(getMermaidThemePreference(), Boolean(options.dark));
-  const mermaid = await loadMermaid();
-  mermaid.initialize({
-    startOnLoad: false,
-    theme,
-    securityLevel: "loose",
-    flowchart: { curve: "basis" },
-  });
-
   const out: string[] = [];
   for (const code of blocks) {
     try {
-      const { svg } = await mermaid.render(`markweave-export-${++counter}`, code);
-      out.push(svg);
+      out.push(await renderMermaidSvg(code, { mode: "standard", dark: Boolean(options.dark) }));
     } catch {
       out.push("");
     }

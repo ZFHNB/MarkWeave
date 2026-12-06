@@ -20,6 +20,7 @@ const tableSpecs = tableNodes({
 const nodes: Record<string, NodeSpec> = {
   doc: {
     content: "block+",
+    attrs: { mwInk: { default: null } },
   },
 
   paragraph: {
@@ -136,6 +137,15 @@ const nodes: Record<string, NodeSpec> = {
     },
   },
 
+  mw_canvas: {
+    attrs: { scene: {} },
+    group: "block",
+    atom: true,
+    toDOM(node) {
+      return ["pre", { "data-params": "mw-canvas" }, ["code", JSON.stringify(node.attrs.scene, null, 2)]];
+    },
+  },
+
   math_block: {
     attrs: { formula: { default: "" } },
     group: "block",
@@ -247,6 +257,7 @@ const nodes: Record<string, NodeSpec> = {
           "data-footnote-id": node.attrs.id || "",
           "data-content": encodeURIComponent(node.attrs.content || ""),
         },
+        `[^${node.attrs.id || ""}] ${node.attrs.content || ""}`,
       ];
     },
   },
@@ -435,7 +446,8 @@ const nodes: Record<string, NodeSpec> = {
       },
     ],
     toDOM(node) {
-      return ["sup", { class: "md-footnote-ref", "data-footnote-id": node.attrs.id }, 0];
+      const id = node.attrs.id || "";
+      return ["sup", { class: "md-footnote-ref", "data-footnote-id": id }, `[${id}]`];
     },
   },
 

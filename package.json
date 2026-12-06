@@ -1,7 +1,7 @@
 {
   "name": "markweave",
-  "version": "3.0.0",
-  "description": "MarkWeave - 现代即时渲染、支持可拖拽 Mermaid 图表可视化排版的 Markdown 编辑器",
+  "version": "0.4.0",
+  "description": "MarkWeave - 所见即所得 Markdown 编辑器，集成 Mermaid/UML 可视化绘图、多模型 AI 助手、本地离线语义检索与多格式导出",
   "private": true,
   "type": "module",
   "main": "electron/main.cjs",

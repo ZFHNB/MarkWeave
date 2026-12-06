@@ -24,7 +24,13 @@ export type ShapeKind =
   | "parallelogram"
   | "hexagon"
   | "star"
-  | "note";
+  | "note"
+  | "uml_class"
+  | "uml_interface"
+  | "uml_component"
+  | "uml_database"
+  | "uml_actor"
+  | "uml_lifeline";
 
 export interface UMLPoint {
   x: number;
@@ -59,6 +65,8 @@ export interface UMLNode {
   radius?: number;
   /** 旋转角度（度），当前仅存储不渲染 */
   rotation?: number;
+  /** 绑定的笔记/章节锚点（用于图表即知识索引跳转与漂移检查） */
+  linkTarget?: string;
 }
 
 export type ArrowHead = "none" | "arrow" | "triangle" | "diamond";
@@ -132,6 +140,7 @@ export function createNode(partial: Partial<UMLNode> & { kind: ShapeKind }): UML
     strokeStyle: partial.strokeStyle,
     radius: partial.radius,
     rotation: partial.rotation,
+    linkTarget: partial.linkTarget,
   };
 }
 

@@ -1,0 +1,94 @@
+.mw-canvas {
+  border: 1px solid var(--border-color, #ddd);
+  border-radius: 8px;
+  overflow: hidden;
+  color: var(--text-color, #333);
+}
+
+.mw-canvas-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 8px;
+}
+
+.mw-canvas button {
+  border: 1px solid var(--border-color, #ddd);
+  border-radius: 4px;
+  background: var(--bg-color, white);
+  color: inherit;
+  font: inherit;
+  font-size: 0.87em;
+  cursor: pointer;
+  padding: 2px 8px;
+}
+
+.mw-canvas button[aria-pressed="true"] {
+  border-color: var(--primary-color, #4675b8);
+  color: var(--primary-color, #4675b8);
+}
+
+.mw-canvas button:disabled {
+  opacity: 0.48;
+  cursor: default;
+}
+
+.mw-canvas-viewport {
+  position: relative;
+  background: radial-gradient(var(--border-color, #ddd) 1px, transparent 1px) 0 0 / 16px 16px;
+  border-top: 1px solid var(--border-color, #ddd);
+}
+
+.mw-canvas-surface {
+  display: block;
+  width: 100%;
+  height: auto;
+  touch-action: none;
+  cursor: crosshair;
+}
+
+.mw-canvas[data-tool="text"] .mw-canvas-surface {
+  cursor: text;
+}
+
+.mw-canvas-labels {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.mw-canvas button.mw-canvas-text {
+  position: absolute;
+  min-width: 12px;
+  max-width: 100%;
+  border-color: transparent;
+  padding: 0 2px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  text-align: left;
+  pointer-events: auto;
+}
+
+.mw-canvas button.mw-canvas-text:hover,
+.mw-canvas button.mw-canvas-text:focus-visible {
+  border-color: var(--primary-color, #4675b8);
+}
+
+.mw-canvas-text-form {
+  border-top: 1px solid var(--border-color, #ddd);
+  padding: 8px;
+}
+
+.mw-canvas-text-editor {
+  display: block;
+  box-sizing: border-box;
+  width: 100%;
+  padding: 8px;
+  border: 1px solid var(--border-color, #ddd);
+  border-radius: 4px;
+  background: var(--bg-color, white);
+  color: inherit;
+  font: inherit;
+  resize: vertical;
+}

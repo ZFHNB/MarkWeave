@@ -197,6 +197,15 @@ code,
 	color: #7a7a7a;
 }
 
+pre code,
+.md-fences-content code {
+	background: transparent !important;
+	border: none !important;
+	padding: 0 !important;
+	color: inherit;
+	font-size: inherit;
+}
+
 .md-fences {
 	padding: 1.125em;
 	margin-bottom: 0.88em;

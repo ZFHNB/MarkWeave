@@ -1,4 +1,5 @@
 import "../src/styles/typora-theme.css";
+import "../src/styles/note-view.css";
 import { MarkWeaveEditor } from "../src/editor";
 import { bindAssistant } from "../src/ai/panel";
 import { searchPreview } from "../src/search/fuzzy";
@@ -6,6 +7,8 @@ import { locatePassage, passageHighlightEnd } from "../src/search/passages";
 import { createNote, listNotes, updateNoteContent, type Note } from "./notes/model";
 import { createRepository, type NoteRepository } from "./notes/repository";
 import { NoteWrites } from "./notes/writes";
+import { NoteView } from "../src/ui/note-view";
+import { browserOriginalPreview, isMarkdownFile } from "../src/workspace/imported-source";
 
 const app = document.querySelector<HTMLDivElement>("#app")!;
 
@@ -14,7 +17,9 @@ app.innerHTML = `
     <aside class="wm-side" id="sidebar">
       <div class="wm-side-head">
         <input class="wm-search" id="search" type="search" placeholder="搜索笔记…" aria-label="搜索笔记" />
+        <button class="wm-new wm-import" id="import-note" type="button" title="导入本地文件" aria-label="导入本地文件" disabled>导入</button>
         <button class="wm-new" id="new-note" title="新建笔记" aria-label="新建笔记" disabled>＋</button>
+        <input type="file" id="note-file" aria-label="选择本地文件" hidden />
       </div>
       <label class="wm-archive-filter"><input id="show-archived" type="checkbox" /> 显示归档</label>
       <div class="wm-tagbar" id="tagbar"></div>
@@ -33,7 +38,9 @@ app.innerHTML = `
           <button class="wm-icon wm-danger" id="delete-note" type="button" aria-label="删除笔记" title="删除笔记" disabled>🗑</button>
         </div>
       </header>
+      <div id="note-view-controls"></div>
       <div class="wm-editor ty-editor-scroller" id="mount"></div>
+      <section id="original-preview" hidden></section>
       <footer class="wm-foot">
         <span id="stats">0 词 · 0 字符 · 0 行</span>
       </footer>
@@ -52,6 +59,8 @@ const els = {
   mount: document.getElementById("mount")!,
   showArchived: document.querySelector<HTMLInputElement>("#show-archived")!,
   newNote: document.querySelector<HTMLButtonElement>("#new-note")!,
+  importNote: document.querySelector<HTMLButtonElement>("#import-note")!,
+  fileInput: document.querySelector<HTMLInputElement>("#note-file")!,
   archive: document.querySelector<HTMLButtonElement>("#toggle-archive")!,
   delete: document.querySelector<HTMLButtonElement>("#delete-note")!,
   retry: document.querySelector<HTMLButtonElement>("#retry-save")!,
@@ -62,10 +71,21 @@ let writes: NoteWrites;
 let notes: Note[] = [];
 let activeId: string | null = null;
 let activeTags: string[] = [];
+let reselectId: string | null = null;
 const SEEDED_KEY = "markweave_web_seeded";
 
 /** 编辑器只创建一次，切换笔记时用 setMarkdown 换内容 */
 let editor: MarkWeaveEditor | null = null;
+const noteView = new NoteView({
+  controls: document.getElementById("note-view-controls")!,
+  preview: document.getElementById("original-preview")!,
+  getEditor: () => editor,
+  onModeChange: (preview, focus) => {
+    els.mount.hidden = preview || !currentNote();
+    if (preview) editor?.closeSearch();
+    else if (focus) editor?.focus();
+  },
+});
 
 function currentNote(): Note | null {
   return notes.find((n) => n.id === activeId) ?? null;
@@ -178,13 +198,16 @@ function openNote(id: string): void {
   }
   updateActions();
   renderList();
-  editor?.focus();
+  if (!noteView.isShowingOriginal()) editor?.focus();
 }
 
 function updateActions(): void {
   const note = currentNote();
+  const storedOriginal = note?.original;
+  const original = storedOriginal && note ? browserOriginalPreview(storedOriginal, () => pickFile(note.id)) : null;
+  noteView.setDocument(note ? `${note.id}:${storedOriginal?.file ? "loaded" : storedOriginal?.name ?? ""}` : null, original);
   els.title.disabled = els.archive.disabled = els.delete.disabled = !note;
-  els.mount.hidden = !note;
+  els.mount.hidden = !note || noteView.isShowingOriginal();
   const label = note?.archived ? "取消归档" : "归档笔记";
   els.archive.title = label;
   els.archive.setAttribute("aria-label", label);
@@ -200,6 +223,45 @@ function createAndOpen(): void {
   openNote(note.id);
   els.title.focus();
   els.title.select();
+}
+
+function pickFile(forNote: string | null = null): void {
+  reselectId = forNote;
+  els.fileInput.click();
+}
+
+async function importFile(file: File, reconnect: string | null): Promise<void> {
+  if (reconnect) {
+    const note = notes.find((item) => item.id === reconnect);
+    if (!note?.original) return;
+    if (note.original.name !== file.name) {
+      setStatus(`请选择原文件 ${note.original.name}`);
+      return;
+    }
+    const next = { ...note, original: { name: file.name, file } };
+    notes = notes.map((item) => item.id === reconnect ? next : item);
+    writes.schedule(next);
+    if (activeId === reconnect) {
+      updateActions();
+      noteView.showOriginal();
+    }
+    return;
+  }
+
+  const markdown = isMarkdownFile(file.name);
+  const plainText = /\.txt$/i.test(file.name);
+  const note = createNote({
+    title: file.name.replace(/\.[^.]+$/, "") || file.name,
+    content: markdown || plainText ? await file.text() : "",
+    original: markdown ? undefined : { name: file.name, file },
+  });
+  notes = [note, ...notes];
+  els.search.value = "";
+  activeTags = [];
+  writes.schedule(note);
+  renderTags();
+  openNote(note.id);
+  if (note.original && !plainText) noteView.showOriginal();
 }
 
 async function init(): Promise<void> {
@@ -258,6 +320,7 @@ async function init(): Promise<void> {
     onWordCountChange: (stats) => {
       els.stats.textContent = `${stats.words} 词 · ${stats.chars} 字符 · ${stats.lines} 行`;
     },
+    onStateChange: (state) => noteView.refreshFormat(state),
   });
 
   const initial = listNotes(notes)[0] ?? notes[0];
@@ -266,6 +329,7 @@ async function init(): Promise<void> {
   renderTags();
   renderList();
   els.newNote.disabled = false;
+  els.importNote.disabled = false;
   updateActions();
   if (!writes.unsaved) setStatus("就绪");
 
@@ -276,6 +340,14 @@ async function init(): Promise<void> {
 
 els.search.addEventListener("input", () => renderList());
 els.newNote.addEventListener("click", createAndOpen);
+els.importNote.addEventListener("click", () => pickFile());
+els.fileInput.addEventListener("change", () => {
+  const file = els.fileInput.files?.[0];
+  const reconnect = reselectId;
+  els.fileInput.value = "";
+  reselectId = null;
+  if (file) void importFile(file, reconnect).catch(() => setStatus("无法导入此文件"));
+});
 els.retry.addEventListener("click", () => void writes.flush());
 els.showArchived.addEventListener("change", () => {
   assistant.sync(true);
@@ -359,13 +431,16 @@ const assistant = bindAssistant(document.querySelector<HTMLButtonElement>("#ai-a
     renderTags();
     openNote(note.id);
     if (!passage || !editor) return;
+    noteView.showNote(false);
     const markdown = editor.getMarkdown();
     const offset = locatePassage(markdown, passage);
     if (offset === null) setStatus("正文已变化，请重新检索以定位原文");
     else editor.scrollToMarkdownOffset(offset, passageHighlightEnd(markdown, offset, passage));
   },
   updateDocument: (id, markdown) => {
-    if (id === activeId) editor?.setMarkdown(markdown);
+    if (id !== activeId) return;
+    noteView.showNote(false);
+    editor?.setMarkdown(markdown);
   },
   saveDocument: async () => {
     await writes.flush();

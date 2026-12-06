@@ -252,10 +252,31 @@ class TableToolbarView {
     const tableRect = tableEl.getBoundingClientRect();
     const toolbarHeight = this.dom.offsetHeight || 34;
     const toolbarWidth = this.dom.offsetWidth || 560;
+    const scroller = this.view.dom.closest(".ty-editor-scroller") as HTMLElement | null;
+    const scrollerRect = scroller?.getBoundingClientRect();
+    const minTop = Math.max(42, scrollerRect?.top ? scrollerRect.top + 4 : 42);
 
-    let top = tableRect.top - toolbarHeight - 8;
-    if (top < 42) {
-      top = Math.max(42, Math.min(tableRect.bottom - toolbarHeight - 4, 42));
+    // 智能避让：若表格正上方紧邻非空正文段落（会遮挡前一行文字）或顶部空间不足，
+    // 则自动停靠到表格正下方，绝不压住表格上方的正文段落。
+    const tableHost = (tableEl.closest(".tableWrapper") as HTMLElement | null) || tableEl;
+    const prevEl = tableHost.previousElementSibling as HTMLElement | null;
+    const prevBottom = prevEl ? prevEl.getBoundingClientRect().bottom : 0;
+    const gapAbove = prevEl ? tableRect.top - prevBottom : Number.POSITIVE_INFINITY;
+    const hasPrevText = Boolean(prevEl && prevEl.textContent?.trim());
+
+    const proposedAbove = tableRect.top - toolbarHeight - 8;
+    const overlapsPrevText = hasPrevText && proposedAbove < prevBottom + 4;
+    const clipsTop = proposedAbove < minTop;
+
+    let top = proposedAbove;
+    let placement: "above" | "below" = "above";
+    if (overlapsPrevText || clipsTop || gapAbove < toolbarHeight + 10) {
+      top = Math.min(
+        tableRect.bottom + 6,
+        (scrollerRect?.bottom ?? window.innerHeight) - toolbarHeight - 8
+      );
+      top = Math.max(minTop, top);
+      placement = "below";
     }
 
     let left = tableRect.left;
@@ -263,6 +284,7 @@ class TableToolbarView {
       left = Math.max(16, window.innerWidth - toolbarWidth - 16);
     }
 
+    this.dom.dataset.placement = placement;
     this.dom.style.top = `${Math.round(top)}px`;
     this.dom.style.left = `${Math.round(left)}px`;
   }

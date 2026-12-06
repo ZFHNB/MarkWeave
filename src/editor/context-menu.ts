@@ -78,6 +78,28 @@ export class ContextMenu {
 
     const items: MenuItem[] = [
       {
+        id: "insert",
+        label: "插入",
+        submenu: [
+          { id: "insert-table", label: "表格…", shortcut: "Ctrl+T", run: () => this.editor.executeInsertAction("table") },
+          { id: "insert-code", label: "代码块", shortcut: "Ctrl+Shift+K", run: () => this.editor.executeInsertAction("code_block") },
+          { id: "insert-math", label: "数学公式块", shortcut: "Ctrl+Shift+M", run: () => this.editor.executeInsertAction("math_block") },
+          { id: "insert-mermaid", label: "Mermaid 流程图", run: () => this.editor.executeInsertAction("mermaid") },
+          { id: "insert-uml", label: "UML 图形…", run: () => this.editor.executeInsertAction("uml") },
+          ...(this.editor.canInsertMwCanvas?.() ? [
+            { id: "insert-mw-canvas", label: "绘图块", run: () => this.editor.executeInsertAction("mw_canvas") },
+          ] : []),
+          { id: "insert-image", label: "图片…", shortcut: "Ctrl+Shift+I", run: () => this.editor.executeInsertAction("image") },
+          { id: "insert-sep-1", label: "", separator: true },
+          { id: "insert-task-list", label: "任务列表", run: () => this.editor.executeInsertAction("task_list") },
+          { id: "insert-bullet-list", label: "无序列表", run: () => this.editor.executeInsertAction("bullet_list") },
+          { id: "insert-ordered-list", label: "有序列表", run: () => this.editor.executeInsertAction("ordered_list") },
+          { id: "insert-blockquote", label: "引用块", shortcut: "Ctrl+Q", run: () => this.editor.executeInsertAction("blockquote") },
+          { id: "insert-hr", label: "分割线", run: () => this.editor.executeInsertAction("horizontal_rule") },
+          { id: "insert-frontmatter", label: "YAML Front Matter", run: () => this.editor.executeInsertAction("front_matter") },
+        ],
+      },
+      {
         id: "copy-as",
         label: "复制为",
         submenu: [

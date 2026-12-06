@@ -2,6 +2,7 @@ import { Node as PMNode } from "prosemirror-model";
 import { EditorView, type NodeView } from "prosemirror-view";
 import katex from "katex";
 import "katex/dist/katex.min.css";
+import { formatKatexErrorMessage } from "../plugins/syntax-folding";
 
 export class MathBlockView implements NodeView {
   dom: HTMLElement;
@@ -34,7 +35,7 @@ export class MathBlockView implements NodeView {
 
     const label = document.createElement("div");
     label.className = "md-math-label";
-    label.textContent = "TeX 数学公式编辑器 (输入公式，按 Esc 或点击外部保存)";
+    label.textContent = "LaTeX 数学公式编辑器（按 Esc 或点击外部保存）";
 
     this.textarea = document.createElement("textarea");
     this.textarea.className = "md-math-input";
@@ -88,17 +89,30 @@ export class MathBlockView implements NodeView {
 
   private renderKaTeX(formula: string) {
     if (!formula.trim()) {
-      this.previewEl.innerHTML = `<span class="md-math-placeholder">点击输入数学公式 (LaTeX)...</span>`;
+      this.previewEl.innerHTML = `<span class="md-math-placeholder">点击输入 LaTeX 数学公式…</span>`;
       return;
     }
 
     try {
       this.previewEl.innerHTML = katex.renderToString(formula, {
         displayMode: true,
+        throwOnError: true,
+      });
+      this.previewEl.classList.remove("is-error");
+    } catch (err: unknown) {
+      const reason = formatKatexErrorMessage(err);
+      const rendered = katex.renderToString(formula, {
+        displayMode: true,
         throwOnError: false,
       });
-    } catch (err: any) {
-      this.previewEl.innerHTML = `<div class="md-math-error">公式解析错误: ${err.message}</div>`;
+      this.previewEl.classList.add("is-error");
+      this.previewEl.innerHTML = `
+        <div class="md-math-error-rendered">${rendered}</div>
+        <div class="md-math-error-tip" title="${reason.replace(/"/g, "&quot;")}">
+          <span class="md-math-error-badge">!</span>
+          <span>公式语法错误：${reason.replace(/</g, "&lt;")}</span>
+        </div>
+      `;
     }
   }
 

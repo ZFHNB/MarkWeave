@@ -2,6 +2,7 @@ import { Node as PMNode } from "prosemirror-model";
 import { EditorView, type NodeView } from "prosemirror-view";
 import { openMenuAt } from "../../ui/components";
 import { imageFileName, resolveImageFilePath } from "./image-actions";
+import type { UMLDocument } from "../../diagram/uml/model";
 import { looksLikeUMLDocument, parseUMLDocument } from "../../diagram/uml/serializer";
 import { renderUMLToSVG } from "../../diagram/uml/render";
 
@@ -55,6 +56,10 @@ export interface ImageViewOptions {
   isDarkTheme?: () => boolean;
   /** 点击「编辑图形」时打开画布（P2 阶段接入，当前可为空） */
   openUmlEditor?: (path: string) => void;
+  /** 点击图元绑定锚点时跳转至对应笔记/章节 */
+  onOpenNoteLink?: (href: string) => void;
+  /** 触发 UML 图元锚点漂移体检 */
+  onCheckUmlDrift?: (doc: UMLDocument, rawPath: string) => void;
 }
 
 export class ImageView implements NodeView {
@@ -438,6 +443,7 @@ export class ImageView implements NodeView {
   private async renderUmlPreview(): Promise<void> {
     const src = this.node.attrs.src || "";
     const absolute = resolveImageFilePath(src, this.options.getDocumentPath?.() ?? null);
+    const lookupPath = absolute || src;
 
     this.dom.classList.add("md-uml-wrap");
     // 原本的 <img> 不需要了；同时清掉它可能留下的"加载失败"标记，
@@ -456,8 +462,8 @@ export class ImageView implements NodeView {
     card.setAttribute("contenteditable", "false");
     this.dom.appendChild(card);
 
-    if (!absolute) {
-      card.innerHTML = this.umlFallback(src, "无法定位图形文件（文档尚未保存？）");
+    if (!lookupPath) {
+      card.innerHTML = this.umlFallback(src, "无法定位图形路径");
       return;
     }
 
@@ -468,9 +474,14 @@ export class ImageView implements NodeView {
 
     let raw: string | null = null;
     try {
-      raw = await this.options.readFile(absolute);
+      raw = await this.options.readFile(lookupPath);
     } catch {
       raw = null;
+    }
+
+    if (!raw && !absolute) {
+      card.innerHTML = this.umlFallback(src, "当前文档尚未保存，且未在临时画布缓存中找到该图形");
+      return;
     }
 
     if (!raw) {
@@ -485,23 +496,42 @@ export class ImageView implements NodeView {
 
     const { document: umlDoc, warnings } = parseUMLDocument(raw);
     const dark = this.options.isDarkTheme?.() ?? false;
+    const linkedNodes = umlDoc.nodes.filter((n) => Boolean(n.linkTarget?.trim()));
 
-    // 预览按容器宽度缩放：SVG 用 viewBox + width:100%
+    // 预览按图形实际外接矩形自动裁剪视口：避免大片空白画布占位
     card.innerHTML = `
-      <div class="md-uml-preview">${renderUMLToSVG(umlDoc, { dark })}</div>
+      <div class="md-uml-preview">${renderUMLToSVG(umlDoc, { dark, cropToContent: true, padding: 24 })}</div>
       <div class="md-uml-footer">
         <span class="md-uml-name">${escapeAttr(src.split("/").pop() || src)}</span>
-        <span class="md-uml-meta">${umlDoc.nodes.length} 个图形 · ${umlDoc.edges.length} 条连线</span>
+        <span class="md-uml-meta">${umlDoc.nodes.length} 个图形 · ${umlDoc.edges.length} 条连线${linkedNodes.length ? ` · ${linkedNodes.length} 个索引锚点` : ""}</span>
+        ${linkedNodes.length ? `<button type="button" class="md-uml-drift">🧭 体检</button>` : ""}
         <button type="button" class="md-uml-edit">编辑图形</button>
       </div>
       ${warnings.length > 0 ? `<div class="md-uml-warn">${escapeAttr(warnings.join("；"))}</div>` : ""}
     `;
 
+    card.querySelector(".md-uml-preview svg")?.addEventListener("click", (e) => {
+      const hit = (e.target as Element | null)?.closest?.("[data-link-target]");
+      const target = hit?.getAttribute("data-link-target");
+      if (target) {
+        e.preventDefault();
+        e.stopPropagation();
+        this.options.onOpenNoteLink?.(target);
+      }
+    });
+
+    card.querySelector(".md-uml-drift")?.addEventListener("mousedown", (e) => e.preventDefault());
+    card.querySelector(".md-uml-drift")?.addEventListener("click", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      this.options.onCheckUmlDrift?.(umlDoc, lookupPath);
+    });
+
     card.querySelector(".md-uml-edit")?.addEventListener("mousedown", (e) => e.preventDefault());
     card.querySelector(".md-uml-edit")?.addEventListener("click", (e) => {
       e.preventDefault();
       e.stopPropagation();
-      this.options.openUmlEditor?.(absolute);
+      this.options.openUmlEditor?.(lookupPath);
     });
   }
 

@@ -1,31 +1,41 @@
 // @vitest-environment jsdom
-import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
-import { EditorState } from "prosemirror-state";
+import { describe, it, expect, beforeEach, afterEach } from "vitest";
+import { history, redo, undo } from "prosemirror-history";
+import { EditorState, TextSelection } from "prosemirror-state";
 import type { EditorView } from "prosemirror-view";
 import { schema } from "../src/editor/schema";
 import { markdownToDoc } from "../src/editor/serializer/markdown";
 import { computeDropPos, createBlockDragPlugin } from "../src/editor/plugins/block-drag";
 
+type Rect = { top: number; bottom: number; left?: number; right?: number };
+
 /**
  * 用几何桩驱动插件：为每个顶层块提供可控的视口矩形，
  * 避免在 jsdom 中依赖真实布局。
  */
-function makeView(markdown: string, rects: { top: number; bottom: number; left?: number; right?: number }[]) {
+function makeView(markdown: string, rects: Rect[]) {
   const doc = markdownToDoc(markdown, schema);
-  let state = EditorState.create({ doc });
+  let state = EditorState.create({ doc, plugins: [history()] });
 
   const dom = document.createElement("div");
   dom.className = "ProseMirror";
   document.body.appendChild(dom);
 
   const nodeDoms: HTMLElement[] = [];
-  doc.forEach(() => {
+  const domByPos = new Map<number, HTMLElement>();
+  const setRect = (pos: number, r: Rect) => {
     const el = document.createElement("div");
+    const left = r.left ?? 100;
+    const right = r.right ?? 700;
+    el.getBoundingClientRect = () => new DOMRect(left, r.top, right - left, r.bottom - r.top);
     dom.appendChild(el);
-    nodeDoms.push(el);
+    domByPos.set(pos, el);
+    return el;
+  };
+  doc.forEach((node, offset, i) => {
+    nodeDoms.push(setRect(offset, rects[i] ?? { top: 0, bottom: 0, left: 0, right: 0 }));
   });
 
-  let index = 0;
   const view = {
     get state() {
       return state;
@@ -35,14 +45,7 @@ function makeView(markdown: string, rects: { top: number; bottom: number; left?:
     },
     dom,
     nodeDOM(pos: number) {
-      // 按顶层偏移顺序返回对应桩元素
-      let offset = 0;
-      for (let i = 0; i < doc.childCount; i++) {
-        const node = doc.child(i);
-        if (offset === pos) return nodeDoms[i];
-        offset += node.nodeSize;
-      }
-      return null;
+      return domByPos.get(pos) ?? null;
     },
     posAtCoords() {
       return null;
@@ -52,25 +55,7 @@ function makeView(markdown: string, rects: { top: number; bottom: number; left?:
     },
   } as unknown as EditorView;
 
-  // 给每个桩元素挂上预设矩形
-  nodeDoms.forEach((el, i) => {
-    const r = rects[i] ?? { top: 0, bottom: 0, left: 0, right: 0 };
-    el.getBoundingClientRect = () =>
-      ({
-        top: r.top,
-        bottom: r.bottom,
-        left: r.left ?? 100,
-        right: r.right ?? 700,
-        height: r.bottom - r.top,
-        width: (r.right ?? 700) - (r.left ?? 100),
-        x: r.left ?? 100,
-        y: r.top,
-        toJSON() {},
-      }) as DOMRect;
-  });
-  index++;
-
-  return { view, dom, nodeDoms, getState: () => state };
+  return { view, dom, nodeDoms, setRect };
 }
 
 const THREE_BLOCKS = "第一段\n\n第二段\n\n第三段";
@@ -176,5 +161,64 @@ describe("block drag handle", () => {
     document.dispatchEvent(new MouseEvent("mousemove", { clientX: 2000, clientY: 2000 }));
     const handle = document.querySelector(".md-block-handle")!;
     expect(handle.classList.contains("is-visible")).toBe(false);
+  });
+
+  it("draws an indented line in the gutter and moves the entire numbered item", () => {
+    const { view, setRect } = makeView("4. One\n5. Two\n6. Three\n   - Child", [
+      { top: 35, bottom: 145 },
+    ]);
+    const list = view.state.doc.child(0);
+    const positions = offsets(list).map((offset) => offset + 1);
+    setRect(positions[0], { top: 35, bottom: 59, left: 124 });
+    setRect(positions[1], { top: 68, bottom: 92, left: 124 });
+    setRect(positions[2], { top: 102, bottom: 145, left: 124 });
+    view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, positions[2] + 4)));
+    const api = createBlockDragPlugin().spec.view!(view);
+    cleanup = () => api!.destroy?.();
+
+    document.dispatchEvent(new MouseEvent("mousemove", { clientX: 98, clientY: 125 }));
+    const handle = document.querySelector<HTMLElement>(".md-block-handle")!;
+    expect(handle.dataset.blockPos).toBe(String(positions[2]));
+    handle.dispatchEvent(new MouseEvent("mousedown", { clientX: 98, clientY: 125 }));
+    document.dispatchEvent(new MouseEvent("mousemove", { clientX: 98, clientY: 70 }));
+    const indicator = document.querySelector<HTMLElement>(".md-drop-indicator")!;
+    expect(indicator.style.top).toBe("64px");
+    expect(indicator.style.left).toBe("124px");
+    document.dispatchEvent(new MouseEvent("mouseup"));
+
+    const moved = view.state.doc.child(0);
+    expect(moved.attrs.order).toBe(4);
+    expect(moved.child(1).child(0).textContent).toBe("Three");
+    expect(moved.child(1).child(1).type.name).toBe("bullet_list");
+    expect(moved.child(1).child(1).textContent).toBe("Child");
+    expect(moved.child(2).textContent).toBe("Two");
+    expect(view.state.selection.$head.parent.textContent).toBe("Three");
+    expect(document.querySelector(".md-drop-indicator")).toBeNull();
+    expect(undo(view.state, view.dispatch)).toBe(true);
+    expect(view.state.doc.child(0).eq(list)).toBe(true);
+    expect(redo(view.state, view.dispatch)).toBe(true);
+    expect(view.state.doc.child(0).eq(moved)).toBe(true);
+  });
+
+  it("inserts a paragraph into a numbered list as a sibling item", () => {
+    const { view, setRect } = makeView("Text to move\n\n1. One\n2. Two", [
+      { top: 10, bottom: 35 },
+      { top: 50, bottom: 110 },
+    ]);
+    const [, listPos] = offsets(view.state.doc);
+    const [first, second] = offsets(view.state.doc.child(1)).map((offset) => listPos + 1 + offset);
+    setRect(first, { top: 50, bottom: 76, left: 124 });
+    setRect(second, { top: 83, bottom: 110, left: 124 });
+    const api = createBlockDragPlugin().spec.view!(view);
+    cleanup = () => api!.destroy?.();
+
+    document.dispatchEvent(new MouseEvent("mousemove", { clientX: 87, clientY: 25 }));
+    const handle = document.querySelector<HTMLElement>(".md-block-handle")!;
+    handle.dispatchEvent(new MouseEvent("mousedown", { clientX: 87, clientY: 25 }));
+    document.dispatchEvent(new MouseEvent("mousemove", { clientX: 98, clientY: 82 }));
+    expect(document.querySelector(".md-drop-indicator")).toBeTruthy();
+    document.dispatchEvent(new MouseEvent("mouseup"));
+    expect(view.state.doc.childCount).toBe(1);
+    expect(view.state.doc.child(0).child(1).textContent).toBe("Text to move");
   });
 });

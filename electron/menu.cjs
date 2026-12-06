@@ -17,9 +17,15 @@ const DICTIONARIES = {
     "save-all": "保存全部文件",
     "restore-snapshot": "恢复历史版本…",
     "import-pdf": "导入 PDF 并解析…",
+    "pdf-proofing": "PDF 原文对照与校对…",
+    "new-uml": "新建 UML 图形…",
+    "synthesis-studio": "生成跨笔记综合研报…",
+    presentation: "演示文稿模式",
     export: "导出",
     "export-markdown": "Markdown (.md)",
     "export-html": "HTML",
+    "export-html-template": "HTML（选择排版模板…）",
+    "export-slides": "离线演示稿 (.slides.html)",
     "export-pdf": "PDF",
     "export-pandoc": "Word / EPUB / LaTeX…",
     "doc-properties": "文档属性…",
@@ -38,13 +44,25 @@ const DICTIONARIES = {
     selectAll: "全选",
     find: "查找…",
     insert: "插入",
+    "insert-heading-1": "一级标题",
+    "insert-heading-2": "二级标题",
+    "insert-heading-3": "三级标题",
     "insert-table": "插入表格",
     "insert-code-fence": "插入代码块",
     "insert-math-block": "插入公式块",
     "insert-image": "插入图片",
+    "insert-mermaid": "Mermaid 流程图",
+    "insert-mw-canvas": "绘图块",
     "insert-uml": "插入 UML 图形",
+    "insert-task-list": "任务列表",
+    "insert-bullet-list": "无序列表",
+    "insert-ordered-list": "有序列表",
+    "insert-blockquote": "引用块",
+    "insert-horizontal-rule": "分割线",
+    "insert-front-matter": "YAML Front Matter",
     view: "视图",
     "toggle-sidebar": "切换侧边栏",
+    "command-palette": "命令面板…",
     "toggle-source": "切换源码视图",
     "toggle-theme": "切换主题",
     "reset-zoom": "实际大小",
@@ -69,9 +87,15 @@ const DICTIONARIES = {
     "save-all": "Save All Files",
     "restore-snapshot": "Restore Previous Version…",
     "import-pdf": "Import PDF…",
+    "pdf-proofing": "Compare and Proofread PDF…",
+    "new-uml": "New UML Diagram…",
+    "synthesis-studio": "Generate Cross-Note Report…",
+    presentation: "Presentation Mode",
     export: "Export",
     "export-markdown": "Markdown (.md)",
     "export-html": "HTML",
+    "export-html-template": "HTML with Template…",
+    "export-slides": "Offline Slides (.slides.html)",
     "export-pdf": "PDF",
     "export-pandoc": "Word / EPUB / LaTeX…",
     "doc-properties": "Document Properties…",
@@ -90,13 +114,25 @@ const DICTIONARIES = {
     selectAll: "Select All",
     find: "Find…",
     insert: "&Insert",
+    "insert-heading-1": "Heading 1",
+    "insert-heading-2": "Heading 2",
+    "insert-heading-3": "Heading 3",
     "insert-table": "Insert Table",
     "insert-code-fence": "Insert Code Block",
     "insert-math-block": "Insert Math Block",
     "insert-image": "Insert Image",
+    "insert-mermaid": "Mermaid Flowchart",
+    "insert-mw-canvas": "Drawing Block",
     "insert-uml": "Insert UML Diagram",
+    "insert-task-list": "Task List",
+    "insert-bullet-list": "Bullet List",
+    "insert-ordered-list": "Numbered List",
+    "insert-blockquote": "Block Quote",
+    "insert-horizontal-rule": "Horizontal Rule",
+    "insert-front-matter": "YAML Front Matter",
     view: "&View",
     "toggle-sidebar": "Toggle Sidebar",
+    "command-palette": "Command Palette…",
     "toggle-source": "Toggle Source View",
     "toggle-theme": "Toggle Theme",
     "reset-zoom": "Actual Size",
@@ -113,7 +149,7 @@ const DICTIONARIES = {
 /**
  * Builds the Electron application menu template.
  * @param {(action: string) => void} sendAction Callback to dispatch menu actions to renderer.
- * @param {{ isDev?: boolean, language?: string }} [options] Options including developer mode flag and language.
+ * @param {{ isDev?: boolean, language?: string, platform?: string }} [options] Menu configuration.
  * @returns {Array<Object>} Electron menu template.
  */
 function buildMenuTemplate(sendAction, options = {}) {
@@ -121,6 +157,17 @@ function buildMenuTemplate(sendAction, options = {}) {
   const lang = options && typeof options.language === "string" && options.language.toLowerCase() === "en" ? "en" : "zh";
   const dict = DICTIONARIES[lang] || DICTIONARIES.zh;
   const action = typeof sendAction === "function" ? sendAction : () => {};
+  const command = (id, accelerator) => ({
+    id,
+    label: dict[id],
+    ...(accelerator ? { accelerator } : {}),
+    click: () => action(id)
+  });
+  const historyCommand = (id, accelerator) =>
+    (options?.platform ?? process.platform) === "win32"
+      // Keep the shortcut visible while the focused editor handles the real keypress.
+      ? { ...command(id, accelerator), registerAccelerator: false }
+      : { id, label: dict[id], role: id };
 
   const template = [
     {
@@ -193,6 +240,10 @@ function buildMenuTemplate(sendAction, options = {}) {
           label: dict["import-pdf"],
           click: () => action("import-pdf")
         },
+        command("pdf-proofing"),
+        command("new-uml"),
+        command("synthesis-studio"),
+        command("presentation", "F5"),
         {
           id: "export",
           label: dict.export,
@@ -207,10 +258,13 @@ function buildMenuTemplate(sendAction, options = {}) {
               label: dict["export-html"],
               click: () => action("export-html")
             },
+            command("export-html-template"),
+            command("export-slides"),
+            { type: "separator" },
             {
               id: "export-pdf",
               label: dict["export-pdf"],
-              accelerator: "CmdOrCtrl+Shift+P",
+              accelerator: "CmdOrCtrl+Alt+P",
               click: () => action("export-pdf")
             },
             { type: "separator" },
@@ -268,8 +322,8 @@ function buildMenuTemplate(sendAction, options = {}) {
       id: "edit",
       label: dict.edit,
       submenu: [
-        { id: "undo", label: dict.undo, role: "undo" },
-        { id: "redo", label: dict.redo, role: "redo" },
+        historyCommand("undo", "Ctrl+Z"),
+        historyCommand("redo", "Ctrl+Y"),
         { type: "separator" },
         { id: "cut", label: dict.cut, role: "cut" },
         { id: "copy", label: dict.copy, role: "copy" },
@@ -282,41 +336,37 @@ function buildMenuTemplate(sendAction, options = {}) {
       id: "insert",
       label: dict.insert,
       submenu: [
-        {
-          id: "insert-table",
-          label: dict["insert-table"],
-          accelerator: "CmdOrCtrl+T",
-          click: () => action("insert-table")
-        },
-        {
-          id: "insert-code-fence",
-          label: dict["insert-code-fence"],
-          accelerator: "CmdOrCtrl+Shift+K",
-          click: () => action("insert-code-fence")
-        },
-        {
-          id: "insert-math-block",
-          label: dict["insert-math-block"],
-          accelerator: "CmdOrCtrl+Shift+M",
-          click: () => action("insert-math-block")
-        },
-        {
-          id: "insert-image",
-          label: dict["insert-image"],
-          accelerator: "CmdOrCtrl+Shift+I",
-          click: () => action("insert-image")
-        },
-        {
-          id: "insert-uml",
-          label: dict["insert-uml"],
-          click: () => action("insert-uml")
-        }
+        command("insert-heading-1"),
+        command("insert-heading-2"),
+        command("insert-heading-3"),
+        command("insert-table", "CmdOrCtrl+T"),
+        command("insert-code-fence", "CmdOrCtrl+Shift+K"),
+        command("insert-math-block", "CmdOrCtrl+Shift+M"),
+        command("insert-image", "CmdOrCtrl+Shift+I"),
+        { type: "separator" },
+        command("insert-mermaid"),
+        command("insert-uml"),
+        command("insert-mw-canvas"),
+        { type: "separator" },
+        command("insert-task-list"),
+        command("insert-bullet-list"),
+        command("insert-ordered-list"),
+        command("insert-blockquote"),
+        command("insert-horizontal-rule"),
+        command("insert-front-matter")
       ]
     },
     {
       id: "view",
       label: dict.view,
       submenu: [
+        {
+          id: "command-palette",
+          label: dict["command-palette"],
+          accelerator: "CmdOrCtrl+Shift+P",
+          click: () => action("command-palette")
+        },
+        { type: "separator" },
         {
           id: "toggle-sidebar",
           label: dict["toggle-sidebar"],

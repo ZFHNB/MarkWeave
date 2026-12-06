@@ -11,12 +11,16 @@ export async function bindEmbeddingSettings(root: HTMLElement) {
   const bundled = localModels[0].id;
   root.innerHTML = `
     <div class="mw-ai-settings">
-      <label>向量来源
-        <select class="ty-settings-select" data-embedding-mode>
+      <div class="mw-ai-field">
+        <div class="ty-settings-info">
+          <label class="ty-settings-label" for="mw-embedding-mode">向量来源</label>
+          ${desktop?.embeddingModelStatus ? "" : '<span class="ty-settings-desc">内置本地模型可离线运行；其他本地模型可在桌面应用内下载安装。</span>'}
+        </div>
+        <select class="ty-settings-select" id="mw-embedding-mode" data-embedding-mode>
           <option value="local">本地嵌入模型</option>
           <option value="custom">自定义嵌入接口</option>
         </select>
-      </label>
+      </div>
       <fieldset data-embedding-local>
         <div class="mw-embedding-models">${localModels.map((model) => `
           <div class="mw-embedding-model" data-embedding-id="${model.id}">
@@ -29,12 +33,15 @@ export async function bindEmbeddingSettings(root: HTMLElement) {
             </div>
           </div>`).join("")}
         </div>
-        ${desktop?.embeddingModelStatus ? "" : '<p class="ty-modal-desc">其他本地模型可在桌面应用内下载安装。</p>'}
       </fieldset>
       <fieldset data-embedding-custom hidden>
-        <label>嵌入接口地址
-          <input class="ty-settings-input" type="url" data-embedding-endpoint placeholder="https://example.com/v1" spellcheck="false">
-        </label>
+        <div class="mw-ai-field">
+          <div class="ty-settings-info">
+            <label class="ty-settings-label" for="mw-embedding-endpoint">嵌入接口地址</label>
+            <span class="ty-settings-desc">启用自定义接口后，用于检索的笔记片段与查询词会发送到该接口。</span>
+          </div>
+          <input class="ty-settings-input" id="mw-embedding-endpoint" type="url" data-embedding-endpoint placeholder="https://example.com/v1" spellcheck="false">
+        </div>
         <label>嵌入模型名称
           <input class="ty-settings-input" data-embedding-name maxlength="240" spellcheck="false">
         </label>
@@ -42,7 +49,6 @@ export async function bindEmbeddingSettings(root: HTMLElement) {
           <input class="ty-settings-input" type="password" data-embedding-key autocomplete="new-password" maxlength="8192" spellcheck="false">
         </label>
         ${desktop?.writeModelKey ? '<label class="mw-ai-remember"><input type="checkbox" data-embedding-remember> 在本机加密保存嵌入 API Key</label>' : ""}
-        <p class="ty-modal-desc">启用自定义接口后，用于检索的笔记片段和查询词会发送到该接口。</p>
         <div class="mw-ai-settings-actions"><button class="ty-btn" type="button" data-embedding-test>测试连接和可用性</button></div>
       </fieldset>
       <p class="ty-modal-desc" data-embedding-status data-model-status role="status"></p>

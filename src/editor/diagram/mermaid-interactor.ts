@@ -8,15 +8,12 @@
  * 5. 一键横纵排布切换 (TD ↕ ↔ LR) 与画布平移缩放 (Pan & Zoom)
  * 6. 纯文本坐标元数据持久化 (%% {markweave_positions: ...} %%) 与一键还原原生排版
  */
+import { parseMermaidNodeLinks, writeMermaidNodeLinks } from "../../diagram/diagram-index";
+import { getDefaultMermaidPreviewMode, MERMAID_POSITION_COMMENT, readDefaultCurveStyle, readSourceMermaidCurve, type MermaidPreviewMode } from "./mermaid-preview";
 
 interface Point {
   x: number;
   y: number;
-}
-
-interface PathSegment {
-  cmd: string;
-  args: number[];
 }
 
 interface NodeTopology {
@@ -30,6 +27,7 @@ interface NodeTopology {
   dx: number;
   dy: number;
   bbox: { x: number; y: number; width: number; height: number };
+  shape: SVGGeometryElement | null;
   labelText?: string;
   labelEl?: Element;
 }
@@ -40,9 +38,9 @@ interface EdgeTopology {
   sourceKey: string;
   targetKey: string;
   initialD: string;
-  segments: PathSegment[];
   labelText?: string;
   labelEl?: SVGGElement;
+  initialLabelTransform: string | null;
 }
 
 const GRID_SIZE = 20;
@@ -56,24 +54,21 @@ export function readGridSnapSize(): number {
   }
 }
 
-/** 设置项「默认折线拐角风格」→ 交互器内部风格（step-round 复用 stepBefore 的渲染） */
-export function readDefaultCurveStyle(): "basis" | "stepBefore" | "linear" {
-  try {
-    const raw = localStorage.getItem("markweave_mermaid_default_curve");
-    if (raw === "linear") return "linear";
-    if (raw === "step" || raw === "step-round") return "stepBefore";
-    return "basis";
-  } catch {
-    return "basis";
-  }
+export function resolvePreviewModeOnAttach(
+  currentMode: MermaidPreviewMode,
+  modeInitialized: boolean,
+  defaultMode: MermaidPreviewMode
+): MermaidPreviewMode {
+  return modeInitialized ? currentMode : defaultMode;
 }
 
-export function resolvePreviewModeOnAttach(
-  currentMode: "custom" | "standard",
-  modeInitialized: boolean,
-  defaultMode: "custom" | "standard"
-): "custom" | "standard" {
-  return modeInitialized ? currentMode : defaultMode;
+/** 将连线文字放到节点上方，尺寸与形状由 Mermaid 排版时测量。 */
+export function enhanceMermaidSvgReadability(svg: SVGSVGElement): void {
+  svg.querySelectorAll("g.edgeLabels").forEach((labels) => {
+    if (labels.parentElement?.querySelector(":scope > g.nodes")) {
+      labels.parentElement.appendChild(labels);
+    }
+  });
 }
 
 /**
@@ -84,21 +79,20 @@ export function resolvePreviewModeOnAttach(
  * 新写入一律使用新名称。
  */
 const POSITION_ANNOTATION_NAME = "markweave_positions";
-const POSITION_ANNOTATION_PATTERN_G = /%%\s*\{(?:typemark|markweave)_positions:.*?\}\s*%%\n?/g;
 const POSITION_ANNOTATION_PATTERN = /%%\s*\{(?:typemark|markweave)_positions:\s*(\{.*?\})\}\s*%%/;
-const POSITION_ANNOTATION_HEAD_PATTERN = /^(%%\s*\{(?:typemark|markweave)_positions:.*?\}\s*%%\n?)/;
 
 export class MermaidInteractor {
   private svg!: SVGSVGElement;
   private container!: HTMLElement;
-  private onSourceChange!: (newCode: string) => void;
+  private onSourceChange!: (newCode: string) => boolean | void;
+  private onModeChange!: () => void;
   private getCurrentCode!: () => string;
 
   private nodesMap: Map<string, NodeTopology> = new Map();
   private edgesList: EdgeTopology[] = [];
   public isEditMode: boolean = false; // 原 isDragMode 更名为 isEditMode
   public activeCurveStyle: "basis" | "stepBefore" | "linear" | null = null;
-  public previewMode: "custom" | "standard" = "custom";
+  public previewMode: MermaidPreviewMode = "custom";
   private modeInitialized = false;
   private btnModeCustom: HTMLButtonElement | null = null;
   private btnModeStandard: HTMLButtonElement | null = null;
@@ -112,7 +106,12 @@ export class MermaidInteractor {
   private nodeOriginBeforeDrag: Point = { x: 0, y: 0 };
 
   // 画布平移与缩放 (Pan & Zoom)
-  private currentZoom: number = 1.0;
+  private currentZoom = 1;
+  private zoomBase: number | null = null;
+  private fitToWidth = false;
+  private nativeViewBox = { x: 0, y: 0, w: 0, h: 0 };
+  private nativeSvgWidth = "";
+  private nativeSvgMaxWidth = "";
   private isPanning: boolean = false;
   private panStartPointer: Point = { x: 0, y: 0 };
   private viewBoxOrigin: { x: number; y: number; w: number; h: number } = { x: 0, y: 0, w: 0, h: 0 };
@@ -123,16 +122,17 @@ export class MermaidInteractor {
   private toolbarEl: HTMLElement | null = null;
   private hideToolbarTimer: any = null;
   private editModeBtn!: HTMLButtonElement;
-  private zoomDisplay!: HTMLSpanElement;
+  private zoomDisplay: HTMLSpanElement | null = null;
   private popoverEl: HTMLElement | null = null;
   private activeInlineInput: HTMLElement | null = null;
+  private nodeLinks: Record<string, string> = {};
 
   private cleanupFns: Array<() => void> = [];
 
   constructor() {}
 
-  public static getDefaultPreviewMode(): "custom" | "standard" {
-    return (localStorage.getItem("markweave_mermaid_default_mode") as any) || "custom";
+  public getPreviewMode(): MermaidPreviewMode {
+    return resolvePreviewModeOnAttach(this.previewMode, this.modeInitialized, getDefaultMermaidPreviewMode());
   }
 
   /**
@@ -142,10 +142,12 @@ export class MermaidInteractor {
     svg: SVGSVGElement,
     container: HTMLElement,
     getCurrentCode: () => string,
-    onSourceChange: (newCode: string) => void
+    onSourceChange: (newCode: string) => boolean | void,
+    onModeChange: () => void,
+    mode: MermaidPreviewMode,
+    readOnly = false
   ) {
     const prevEditMode = this.isEditMode;
-    const prevZoom = this.currentZoom;
 
     this.cleanupListeners(); // 只清理事件与旧 DOM，保留用户的模式意图
 
@@ -153,40 +155,26 @@ export class MermaidInteractor {
     this.container = container;
     this.getCurrentCode = getCurrentCode;
     this.onSourceChange = onSourceChange;
-
-    const defaultMode = MermaidInteractor.getDefaultPreviewMode();
-    const initialMode = resolvePreviewModeOnAttach(
-      this.previewMode,
-      this.modeInitialized,
-      defaultMode
-    );
-    this.previewMode = initialMode;
+    this.onModeChange = onModeChange;
+    this.previewMode = mode;
+    this.modeInitialized = true;
+    this.nativeSvgWidth = this.svg.style.width;
+    this.nativeSvgMaxWidth = this.svg.style.maxWidth;
 
     this.initViewBox();
     this.buildTopology();
-    this.createToolbar();
-    this.bindEvents();
-
-    this.switchPreviewMode(initialMode);
-    this.modeInitialized = true;
-
-    if (initialMode === "custom") {
-      // 状态保持：始终同步代码或已选线型，并应用实时路由，确保渲染后线型 100% 保持稳定
-      const code = this.getCurrentCode();
-      const detectedCurve = this.detectCurveStyle(code);
-      this.activeCurveStyle = detectedCurve;
-      this.applySavedPositions();
-      this.rerouteAllEdges(true);
-
-      // 状态保持：如果先前开启了编辑模式，持续保持！
-      if (prevEditMode) {
-        this.toggleEditMode(true);
-      }
+    if (!readOnly) {
+      this.createToolbar();
+      this.bindEvents();
     }
+    this.updateModeControls();
 
-    if (prevZoom !== 1.0) {
-      this.currentZoom = prevZoom;
-      this.updateSvgViewBox();
+    if (mode === "custom") {
+      this.activeCurveStyle = this.detectCurveStyle(this.getCurrentCode());
+      this.syncSavedLayout();
+      if (prevEditMode) this.toggleEditMode(true);
+    } else {
+      this.refreshCanvasBounds();
     }
   }
 
@@ -197,14 +185,16 @@ export class MermaidInteractor {
     const rawVb = this.svg.getAttribute("viewBox");
     if (rawVb) {
       const parts = rawVb.split(/[\s,]+/).map(Number);
-      if (parts.length === 4 && !parts.some(isNaN)) {
+      if (parts.length === 4 && parts.every(Number.isFinite) && parts[2] > 0 && parts[3] > 0) {
         this.initialViewBox = { x: parts[0], y: parts[1], w: parts[2], h: parts[3] };
+        this.nativeViewBox = { ...this.initialViewBox };
         this.viewBoxOrigin = { ...this.initialViewBox };
         return;
       }
     }
     const b = this.svg.getBBox();
     this.initialViewBox = { x: b.x, y: b.y, w: b.width || 600, h: b.height || 400 };
+    this.nativeViewBox = { ...this.initialViewBox };
     this.viewBoxOrigin = { ...this.initialViewBox };
     this.svg.setAttribute(
       "viewBox",
@@ -216,23 +206,17 @@ export class MermaidInteractor {
    * 解析节点与连线拓扑关系 (含 edgeLabel)
    */
   private buildTopology() {
+    if (this.previewMode === "custom") enhanceMermaidSvgReadability(this.svg);
     this.nodesMap.clear();
     this.edgesList = [];
 
     // 1. 扫描所有 .node 元素
-    const nodeEls = this.svg.querySelectorAll<SVGGElement>(".node");
+    const nodeEls = this.svg.querySelectorAll<SVGGElement>("g.node[id]");
     nodeEls.forEach((el) => {
-      const id = el.id || "";
-      let key = "";
-      const match = /-flowchart-([^-]+)-\d+$/.exec(id) || /-([^-]+)$/.exec(id);
-      if (match) {
-        key = match[1];
-      } else {
-        key = id || Math.random().toString(36).slice(2, 7);
-      }
+      const key = /(?:^|-)flowchart-(.+)-\d+$/.exec(el.id)?.[1] ?? el.id;
 
       const transform = el.getAttribute("transform") || "";
-      const translateMatch = /translate\(\s*([-\d.]+)\s*,\s*([-\d.]+)\s*\)/.exec(transform);
+      const translateMatch = /translate\(\s*([-\d.]+)[\s,]+([-\d.]+)\s*\)/.exec(transform);
       const baseX = translateMatch ? parseFloat(translateMatch[1]) : 0;
       const baseY = translateMatch ? parseFloat(translateMatch[2]) : 0;
 
@@ -263,6 +247,7 @@ export class MermaidInteractor {
         dx: 0,
         dy: 0,
         bbox,
+        shape: el.querySelector(":scope > :is(rect, polygon, ellipse, circle, path).label-container, :scope > :is(rect, polygon, ellipse, circle, path).basic"),
         labelText,
         labelEl,
       });
@@ -272,64 +257,37 @@ export class MermaidInteractor {
     const linkPaths = Array.from(
       this.svg.querySelectorAll<SVGPathElement>(".flowchart-link, .edgePaths path, path[id*='-L_']")
     );
-    const allLabelGroups = Array.from(this.svg.querySelectorAll<SVGGElement>(".edgeLabels > g.edgeLabel"));
+    const labelsById = new Map<string, SVGGElement>();
+    this.svg.querySelectorAll<SVGGElement>(".edgeLabels > g.edgeLabel").forEach((group) => {
+      const id = group.querySelector("[data-id]")?.getAttribute("data-id") ?? group.getAttribute("data-id");
+      if (id) labelsById.set(id, group);
+    });
 
     linkPaths.forEach((pathEl) => {
-      // 彻底消除 Mermaid 引擎内部设置的 stroke-dasharray 导致实线出现 4px 断续残缺间隙的问题
-      if (
-        !pathEl.classList.contains("edge-pattern-dots") &&
-        !pathEl.classList.contains("edge-pattern-dashed")
-      ) {
-        pathEl.style.strokeDasharray = "none";
-        pathEl.removeAttribute("stroke-dasharray");
-      }
-
       const id = pathEl.id || pathEl.parentElement?.id || "";
-      const match = /L_([^_]+)_([^_]+)(?:_(\d+))?$/.exec(id);
-      if (match) {
-        const sourceKey = match[1];
-        const targetKey = match[2];
-        const edgeSubId = match[0];
-        const initialD = pathEl.getAttribute("d") || "";
-        const segments = this.parsePathD(initialD);
-
-        // 关键修复：精确通过 data-id 匹配该线条的说明标签，彻底消除基于数组索引导致的错绑
-        const correspondingLabel = allLabelGroups.find((g) => {
-          const dataId = g.querySelector("[data-id]")?.getAttribute("data-id") || g.getAttribute("data-id") || "";
-          return dataId === edgeSubId || dataId.startsWith(`L_${sourceKey}_${targetKey}`);
-        });
-
-        const labelText = correspondingLabel?.textContent?.trim() || "";
-
-        this.edgesList.push({
-          id,
-          el: pathEl,
-          sourceKey,
-          targetKey,
-          initialD,
-          segments,
-          labelText,
-          labelEl: correspondingLabel,
-        });
+      const edgeId = pathEl.getAttribute("data-id") ?? id.replace(`${this.svg.id}-`, "");
+      const pair = /^L_(.+)_\d+$/.exec(edgeId)?.[1];
+      if (!pair) return;
+      const endpoints: [string, string][] = [];
+      for (let split = pair.indexOf("_"); split > 0; split = pair.indexOf("_", split + 1)) {
+        const source = pair.slice(0, split);
+        const target = pair.slice(split + 1);
+        if (this.nodesMap.has(source) && this.nodesMap.has(target)) endpoints.push([source, target]);
       }
+      if (endpoints.length !== 1) return;
+      const [sourceKey, targetKey] = endpoints[0];
+      const labelEl = labelsById.get(edgeId);
+      this.edgesList.push({
+        id,
+        el: pathEl,
+        sourceKey,
+        targetKey,
+        initialD: pathEl.getAttribute("d") ?? "",
+        labelEl,
+        labelText: labelEl?.textContent?.trim() ?? "",
+        initialLabelTransform: labelEl?.getAttribute("transform") ?? null,
+      });
     });
-  }
-
-  private parsePathD(d: string): PathSegment[] {
-    const segments: PathSegment[] = [];
-    const regex = /([MLHVCSQTAZ])([^MLHVCSQTAZ]*)/gi;
-    let match: RegExpExecArray | null;
-
-    while ((match = regex.exec(d)) !== null) {
-      const cmd = match[1];
-      const numbers = match[2]
-        .trim()
-        .split(/[\s,]+/)
-        .filter((s) => s.length > 0)
-        .map(Number);
-      segments.push({ cmd, args: numbers });
-    }
-    return segments;
   }
 
   /**
@@ -375,13 +333,14 @@ export class MermaidInteractor {
     // 1. 方向切换按钮组 (TD, LR)
     const dirGroup = document.createElement("div");
     dirGroup.className = "md-diagram-btn-group";
+    dirGroup.hidden = !/^\s*(?:graph|flowchart)\b/im.test(this.getCurrentCode());
 
     const currentDir = this.detectDirection();
 
     const btnTD = document.createElement("button");
     btnTD.className = `md-diagram-btn ${currentDir === "TD" ? "active" : ""}`;
     btnTD.innerHTML = `↕ 纵向`;
-    btnTD.title = "切换为纵向排布 (TD)";
+    btnTD.title = "切换为纵向排布";
     btnTD.addEventListener("click", (e) => {
       e.stopPropagation();
       this.switchDirection("TD");
@@ -390,7 +349,7 @@ export class MermaidInteractor {
     const btnLR = document.createElement("button");
     btnLR.className = `md-diagram-btn ${currentDir === "LR" ? "active" : ""}`;
     btnLR.innerHTML = `↔ 横向`;
-    btnLR.title = "切换为横向排布 (LR，减少垂直占用)";
+    btnLR.title = "切换为横向排布";
     btnLR.addEventListener("click", (e) => {
       e.stopPropagation();
       this.switchDirection("LR");
@@ -409,7 +368,7 @@ export class MermaidInteractor {
     const btnBasis = document.createElement("button");
     btnBasis.className = `md-diagram-btn ${currentCurve === "basis" ? "active" : ""}`;
     btnBasis.innerHTML = `⌒ 圆角`;
-    btnBasis.title = "连线风格：拐角圆弧倒角折线 (Rounded Elbow)";
+    btnBasis.title = "连线风格：圆角折线";
     btnBasis.addEventListener("click", (e) => {
       e.stopPropagation();
       this.switchCurveStyle("basis");
@@ -418,7 +377,7 @@ export class MermaidInteractor {
     const btnStep = document.createElement("button");
     btnStep.className = `md-diagram-btn ${currentCurve === "stepBefore" ? "active" : ""}`;
     btnStep.innerHTML = `⌐ 直角`;
-    btnStep.title = "连线风格：严谨 90 度全直角折线 (Sharp Elbow)";
+    btnStep.title = "连线风格：直角折线";
     btnStep.addEventListener("click", (e) => {
       e.stopPropagation();
       this.switchCurveStyle("stepBefore");
@@ -427,7 +386,7 @@ export class MermaidInteractor {
     const btnLinear = document.createElement("button");
     btnLinear.className = `md-diagram-btn ${currentCurve === "linear" ? "active" : ""}`;
     btnLinear.innerHTML = `╱ 直线`;
-    btnLinear.title = "连线风格：端点直接直线直连 (Linear)";
+    btnLinear.title = "连线风格：直线";
     btnLinear.addEventListener("click", (e) => {
       e.stopPropagation();
       this.switchCurveStyle("linear");
@@ -457,6 +416,59 @@ export class MermaidInteractor {
       this.resetLayout();
     });
     this.resetBtnEl = resetBtn;
+
+    // 4.5 AI 一键重构/优化图表
+    const aiRefactorBtn = document.createElement("button");
+    aiRefactorBtn.className = "md-diagram-btn";
+    aiRefactorBtn.innerHTML = `✨ AI 重构`;
+    aiRefactorBtn.title = "使用 AI 助手优化结构或扩展节点，再进入可视化拖拽微调";
+    aiRefactorBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const code = this.getCurrentCode();
+      window.dispatchEvent(
+        new CustomEvent("markweave-ai-refactor-mermaid", {
+          detail: {
+            code,
+            mode: this.getPreviewMode(),
+            apply: (nextCode: string) => this.getCurrentCode() === code && this.onSourceChange(nextCode) !== false,
+          },
+        })
+      );
+    });
+
+    // 4.6 图表即知识索引（节点绑定笔记锚点 & 漂移检查）
+    const indexBtn = document.createElement("button");
+    indexBtn.className = "md-diagram-btn";
+    indexBtn.innerHTML = `🧭 索引`;
+    indexBtn.title = "管理节点与笔记/章节锚点绑定，并检查引用是否失效或漂移";
+    indexBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const latestLinks = parseMermaidNodeLinks(this.getCurrentCode());
+      this.nodeLinks = latestLinks;
+      const entries = Array.from(this.nodesMap.values())
+        .filter((n) => Boolean(latestLinks[n.key]))
+        .map((n) => ({
+          nodeId: n.key,
+          label: n.labelText || n.key,
+          linkTarget: latestLinks[n.key],
+        }));
+      const allNodes = Array.from(this.nodesMap.values()).map((n) => ({
+        nodeKey: n.key,
+        label: n.labelText || n.key,
+        currentTarget: latestLinks[n.key] || "",
+      }));
+      window.dispatchEvent(
+        new CustomEvent("markweave:diagram-drift-check", {
+          detail: {
+            entries,
+            allNodes,
+            onBindNode: (nodeKey: string, nextTarget: string) => {
+              this.applyNodeLink(nodeKey, nextTarget);
+            },
+          },
+        })
+      );
+    });
 
     // 5. 缩放控制组
     const zoomGroup = document.createElement("div");
@@ -489,15 +501,27 @@ export class MermaidInteractor {
       this.zoom(1.15);
     });
 
+    const fitBtn = document.createElement("button");
+    fitBtn.className = "md-diagram-btn";
+    fitBtn.innerHTML = `⊡ 适应`;
+    fitBtn.title = "适应容器宽度";
+    fitBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      this.resetZoom(true);
+    });
+
     zoomGroup.appendChild(zoomOutBtn);
     zoomGroup.appendChild(this.zoomDisplay);
     zoomGroup.appendChild(zoomInBtn);
+    zoomGroup.appendChild(fitBtn);
 
     bar.appendChild(modeGroup);
-    bar.appendChild(dirGroup);
+    if (!dirGroup.hidden) bar.appendChild(dirGroup);
     bar.appendChild(curveGroup);
     bar.appendChild(this.editModeBtn);
     bar.appendChild(resetBtn);
+    bar.appendChild(aiRefactorBtn);
+    bar.appendChild(indexBtn);
     bar.appendChild(zoomGroup);
 
     // 根据初始模式配置元素显隐
@@ -524,62 +548,28 @@ export class MermaidInteractor {
    * - "custom": MarkWeave 增强模式，展示拖拽排版、正交圆角/直角折线等全部特性
    * - "standard": 兼容模式，展示 100% 官方主流标准排版，仅保留纵向与横向排布转换
    */
-  public switchPreviewMode(mode: "custom" | "standard") {
+  public switchPreviewMode(mode: MermaidPreviewMode) {
+    if (this.modeInitialized && mode === this.previewMode) return;
     this.previewMode = mode;
     this.modeInitialized = true;
+    this.resetZoom();
+    this.updateModeControls();
+    this.onModeChange();
+  }
 
-    // 1. 更新工具栏按钮高亮与各组件显示/隐藏
-    if (this.btnModeCustom && this.btnModeStandard) {
-      if (mode === "custom") {
-        this.btnModeCustom.classList.add("active");
-        this.btnModeStandard.classList.remove("active");
-        if (this.curveGroupEl) this.curveGroupEl.style.display = "inline-flex";
-        if (this.editModeBtn) this.editModeBtn.style.display = "inline-flex";
-        if (this.resetBtnEl) this.resetBtnEl.style.display = "inline-flex";
-      } else {
-        this.btnModeStandard.classList.add("active");
-        this.btnModeCustom.classList.remove("active");
-        if (this.curveGroupEl) this.curveGroupEl.style.display = "none";
-        if (this.editModeBtn) this.editModeBtn.style.display = "none";
-        if (this.resetBtnEl) this.resetBtnEl.style.display = "none";
-        if (this.isEditMode) {
-          this.toggleEditMode(false);
-        }
-      }
-    }
-
-    // 2. 根据模式呈现对应图表样式
-    if (mode === "standard") {
-      this.container.classList.add("is-standard-mode");
-      this.container.classList.remove("is-custom-mode");
-
-      // 还原原生节点流动坐标 (不应用手动拖拽坐标)
-      this.nodesMap.forEach((node) => {
-        node.currentX = node.baseX;
-        node.currentY = node.baseY;
-        node.dx = 0;
-        node.dy = 0;
-        node.el.setAttribute("transform", node.initialTransform);
-      });
-
-      // 还原官方标准连线
-      this.edgesList.forEach((edge) => {
-        edge.el.setAttribute("d", edge.initialD);
-        if (edge.labelEl) {
-          const origTransform = edge.labelEl.getAttribute("data-orig-transform") || "";
-          if (origTransform) {
-            edge.labelEl.setAttribute("transform", origTransform);
-          }
-        }
-      });
-    } else {
-      this.container.classList.add("is-custom-mode");
-      this.container.classList.remove("is-standard-mode");
-
-      // 恢复自定义拖拽坐标与正交航线
-      this.applySavedPositions();
-      this.rerouteAllEdges(true);
-    }
+  private updateModeControls() {
+    const custom = this.previewMode === "custom";
+    this.btnModeCustom?.classList.toggle("active", custom);
+    this.btnModeCustom?.setAttribute("aria-pressed", String(custom));
+    this.btnModeStandard?.classList.toggle("active", !custom);
+    this.btnModeStandard?.setAttribute("aria-pressed", String(!custom));
+    const display = custom ? "inline-flex" : "none";
+    if (this.curveGroupEl) this.curveGroupEl.style.display = display;
+    if (this.editModeBtn) this.editModeBtn.style.display = display;
+    if (this.resetBtnEl) this.resetBtnEl.style.display = display;
+    if (!custom && this.isEditMode) this.toggleEditMode(false);
+    this.container.classList.toggle("is-custom-mode", custom);
+    this.container.classList.toggle("is-standard-mode", !custom);
   }
 
   /**
@@ -600,38 +590,8 @@ export class MermaidInteractor {
    * 侦测当前代码中的画线风格
    */
   public detectCurveStyle(explicitCode?: string): "basis" | "stepBefore" | "linear" {
-    // 1. 如果显式传入了代码文本（例如 CodeBlockView 初始化渲染或解析新代码），直接以传入的代码配置为准
-    if (explicitCode !== undefined) {
-      const match = /"curve":\s*"(basis|stepBefore|stepAfter|linear|cardinal)"/i.exec(explicitCode);
-      if (match) {
-        const c = match[1];
-        if (c === "stepBefore" || c === "stepAfter") return "stepBefore";
-        if (c === "linear") return "linear";
-        return "basis";
-      }
-      // 代码里没写 curve，也没有用户本会话的显式选择时，
-      // 落到偏好设置里的「默认折线拐角风格」（否则这个设置是死的）
-      return this.activeCurveStyle ?? readDefaultCurveStyle();
-    }
-
-    // 2. 如果当前交互器已有明确的活跃风格（用户在工具栏点击了对应按钮），必须优先以用户的活跃选择为准
-    if (this.activeCurveStyle) {
-      return this.activeCurveStyle;
-    }
-
-    // 3. 否则从当前代码中解析
-    const code = typeof this.getCurrentCode === "function" ? this.getCurrentCode() : "";
-    if (code) {
-      const match = /"curve":\s*"(basis|stepBefore|stepAfter|linear|cardinal)"/i.exec(code);
-      if (match) {
-        const c = match[1];
-        if (c === "stepBefore" || c === "stepAfter") return "stepBefore";
-        if (c === "linear") return "linear";
-        return "basis";
-      }
-    }
-    // 代码里没写 curve：用偏好设置里的默认风格
-    return readDefaultCurveStyle();
+    if (explicitCode !== undefined) return readSourceMermaidCurve(explicitCode) ?? readDefaultCurveStyle();
+    return this.activeCurveStyle ?? readSourceMermaidCurve(this.getCurrentCode?.() ?? "") ?? readDefaultCurveStyle();
   }
 
   /**
@@ -641,7 +601,8 @@ export class MermaidInteractor {
     let code = this.getCurrentCode();
 
     // 关键优化：切换方向时清除旧方向下的自定义坐标，避免旧坐标与新排布方向产生冲突与连线畸变
-    code = code.replace(POSITION_ANNOTATION_PATTERN_G, "").trim();
+    if (this.detectDirection(code) === newDir) return;
+    code = code.replace(MERMAID_POSITION_COMMENT, "");
 
     const dirRegex = /^(\s*(?:flowchart|graph))\s+(TD|TB|LR|RL|BT)(.*)$/im;
 
@@ -653,7 +614,7 @@ export class MermaidInteractor {
       if (headerRegex.test(code)) {
         updatedCode = code.replace(headerRegex, `$1 ${newDir}$2`);
       } else {
-        updatedCode = `flowchart ${newDir}\n` + code;
+        return;
       }
     }
 
@@ -669,7 +630,7 @@ export class MermaidInteractor {
     this.activeCurveStyle = curve;
 
     // 1. 立即更新浮动控制栏按钮状态
-    const curveBtns = this.toolbarEl?.querySelectorAll(".md-diagram-btn-group:nth-child(2) .md-diagram-btn");
+    const curveBtns = this.curveGroupEl?.querySelectorAll(".md-diagram-btn");
     curveBtns?.forEach((btn) => {
       const text = btn.textContent || "";
       if (
@@ -687,12 +648,10 @@ export class MermaidInteractor {
     this.rerouteAllEdges(true);
 
     // 3. 将画线风格持久化到 Markdown 源码中
-    let code = this.getCurrentCode();
-    // 如果是 graph，规范化为 flowchart 以支持官方 curve
-    code = code.replace(/^(\s*)graph\b/im, "$1flowchart");
+    const code = this.getCurrentCode();
+    if (!/^\s*(?:graph|flowchart)\b/im.test(code)) return;
 
-    const initRegex = /%%\{init:\s*(\{.*?\})\}\s*%%/s;
-    const match = initRegex.exec(code);
+    const match = [...code.matchAll(/%%\{init:\s*(\{.*?\})\}\s*%%/gs)].at(-1);
 
     let updatedCode = "";
     if (match) {
@@ -701,19 +660,15 @@ export class MermaidInteractor {
         if (!config.flowchart) config.flowchart = {};
         config.flowchart.curve = curve;
         const newInit = `%%{init: ${JSON.stringify(config)}}%%`;
-        updatedCode = code.replace(initRegex, newInit);
+        updatedCode = code.slice(0, match.index) + newInit + code.slice(match.index + match[0].length);
       } catch {
         const simpleInit = `%%{init: {"flowchart": {"curve": "${curve}"}}}%%`;
-        updatedCode = code.replace(initRegex, simpleInit);
+        const end = match.index + match[0].length;
+        updatedCode = `${code.slice(0, end)}\n${simpleInit}${code.slice(end)}`;
       }
     } else {
       const newInit = `%%{init: {"flowchart": {"curve": "${curve}"}}}%%\n`;
-      const posMatch = POSITION_ANNOTATION_HEAD_PATTERN.exec(code);
-      if (posMatch) {
-        updatedCode = posMatch[0] + newInit + code.slice(posMatch[0].length);
-      } else {
-        updatedCode = newInit + code;
-      }
+      updatedCode = code.replace(/^[ \t]*(?:flowchart|graph)\b/im, (header) => newInit + header);
     }
 
     if (updatedCode !== this.getCurrentCode()) {
@@ -751,60 +706,119 @@ export class MermaidInteractor {
    * 重置画布缩放与位置微调
    */
   public resetLayout() {
-    this.activeCurveStyle = null;
-    this.nodesMap.forEach((node) => {
-      node.currentX = node.baseX;
-      node.currentY = node.baseY;
-      node.dx = 0;
-      node.dy = 0;
-      node.el.setAttribute("transform", node.initialTransform);
-    });
-
-    this.edgesList.forEach((edge) => {
-      edge.el.setAttribute("d", edge.initialD);
-      if (edge.labelEl) {
-        const origTransform = edge.labelEl.getAttribute("data-orig-transform") || "";
-        if (origTransform) {
-          edge.labelEl.setAttribute("transform", origTransform);
-        }
-      }
-    });
-
     const code = this.getCurrentCode();
-    const cleanCode = code.replace(POSITION_ANNOTATION_PATTERN_G, "").trim();
+    const cleanCode = code.replace(MERMAID_POSITION_COMMENT, "");
     if (cleanCode !== code) {
       this.onSourceChange(cleanCode);
     }
-
     this.resetZoom();
   }
 
   public zoom(scaleFactor: number) {
-    this.currentZoom = Math.min(Math.max(this.currentZoom * scaleFactor, 0.3), 3.0);
+    this.zoomBase ??= this.svg.getBoundingClientRect().width || this.initialViewBox.w;
+    this.currentZoom = Math.min(Math.max(this.currentZoom * scaleFactor, 0.3), 3);
     this.updateSvgViewBox();
   }
 
-  public resetZoom() {
-    this.currentZoom = 1.0;
+  public resetZoom(fit = false) {
+    this.currentZoom = 1;
+    this.zoomBase = null;
+    this.fitToWidth = fit;
     this.viewBoxOrigin = { ...this.initialViewBox };
+    this.container.scrollLeft = 0;
+    this.container.scrollTop = 0;
     this.updateSvgViewBox();
   }
 
   private updateSvgViewBox() {
-    const newW = this.initialViewBox.w / this.currentZoom;
-    const newH = this.initialViewBox.h / this.currentZoom;
-    const deltaW = newW - this.viewBoxOrigin.w;
-    const deltaH = newH - this.viewBoxOrigin.h;
-    this.viewBoxOrigin.x -= deltaW / 2;
-    this.viewBoxOrigin.y -= deltaH / 2;
-    this.viewBoxOrigin.w = newW;
-    this.viewBoxOrigin.h = newH;
+    const { x, y, w, h } = this.viewBoxOrigin;
+    this.svg.setAttribute("viewBox", `${x} ${y} ${w} ${h}`);
+    this.container.classList.toggle("is-zoomed", this.zoomBase !== null);
+    if (this.zoomBase !== null) {
+      this.svg.style.width = `${Math.round(this.zoomBase * this.currentZoom)}px`;
+      this.svg.style.maxWidth = "none";
+    } else if (this.previewMode === "custom") {
+      const nativeWidth = Math.ceil(this.initialViewBox.w);
+      this.svg.style.width = this.fitToWidth
+        ? `min(100%, ${nativeWidth}px)`
+        : `clamp(${Math.round(nativeWidth * 0.85)}px, 100%, ${nativeWidth}px)`;
+      this.svg.style.maxWidth = "none";
+    } else {
+      this.svg.style.width = this.nativeSvgWidth;
+      this.svg.style.maxWidth = this.nativeSvgMaxWidth;
+    }
+    if (this.zoomDisplay) this.zoomDisplay.textContent = `${Math.round(this.currentZoom * 100)}%`;
+  }
 
-    this.svg.setAttribute(
-      "viewBox",
-      `${this.viewBoxOrigin.x} ${this.viewBoxOrigin.y} ${this.viewBoxOrigin.w} ${this.viewBoxOrigin.h}`
-    );
-    this.zoomDisplay.textContent = `${Math.round(this.currentZoom * 100)}%`;
+  private refreshCanvasBounds() {
+    this.initialViewBox = { ...this.nativeViewBox };
+    if (this.previewMode === "custom" && this.nodesMap.size && typeof this.svg.getBBox === "function") {
+      const content = this.svg.getBBox();
+      const padding = 8;
+      const x = Math.min(content.x - padding, this.nativeViewBox.x);
+      const y = Math.min(content.y - padding, this.nativeViewBox.y);
+      const right = Math.max(content.x + content.width + padding, this.nativeViewBox.x + this.nativeViewBox.w);
+      const bottom = Math.max(content.y + content.height + padding, this.nativeViewBox.y + this.nativeViewBox.h);
+      this.initialViewBox = { x, y, w: right - x, h: bottom - y };
+    }
+    this.viewBoxOrigin = { ...this.initialViewBox };
+    this.updateSvgViewBox();
+  }
+
+  private applyNodeLink(nodeKey: string, nextTarget: string): void {
+    const latest = parseMermaidNodeLinks(this.getCurrentCode());
+    const trimmed = nextTarget.trim();
+    if (trimmed) {
+      latest[nodeKey] = trimmed;
+    } else {
+      delete latest[nodeKey];
+    }
+    const updated = writeMermaidNodeLinks(this.getCurrentCode(), latest);
+    this.onSourceChange(updated);
+    this.syncLinkDecorations();
+  }
+
+  /** 将 `%% {markweave_links: {...}} %%` 同步渲染为节点角标与点击提示 */
+  public syncLinkDecorations(): void {
+    if (!this.getCurrentCode || this.previewMode !== "custom") return;
+    this.nodeLinks = parseMermaidNodeLinks(this.getCurrentCode());
+    const svgNS = "http://www.w3.org/2000/svg";
+
+    this.nodesMap.forEach((node) => {
+      node.el.querySelectorAll(".mw-node-link-badge").forEach((el) => el.remove());
+      const target = this.nodeLinks[node.key];
+      if (!target) {
+        node.el.classList.remove("mw-node-linked");
+        node.el.removeAttribute("data-link-target");
+        node.el.removeAttribute("title");
+        return;
+      }
+
+      node.el.classList.add("mw-node-linked");
+      node.el.setAttribute("data-link-target", target);
+      node.el.setAttribute("title", `点击跳转：${target}（右键绑定或修改索引）`);
+
+      const bx = Math.round(node.bbox.x + node.bbox.width - 6);
+      const by = Math.round(node.bbox.y + 6);
+      const badge = document.createElementNS(svgNS, "g");
+      badge.setAttribute("class", "mw-node-link-badge");
+      badge.setAttribute("pointer-events", "none");
+      const circle = document.createElementNS(svgNS, "circle");
+      circle.setAttribute("cx", String(bx));
+      circle.setAttribute("cy", String(by));
+      circle.setAttribute("r", "7");
+      circle.setAttribute("fill", "#2563eb");
+      const icon = document.createElementNS(svgNS, "text");
+      icon.setAttribute("x", String(bx));
+      icon.setAttribute("y", String(by + 3));
+      icon.setAttribute("text-anchor", "middle");
+      icon.setAttribute("font-size", "9");
+      icon.setAttribute("font-weight", "700");
+      icon.setAttribute("fill", "#ffffff");
+      icon.textContent = "↗";
+      badge.append(circle, icon);
+      node.el.appendChild(badge);
+    });
   }
 
   /**
@@ -883,6 +897,17 @@ export class MermaidInteractor {
       };
 
       const onClick = (e: MouseEvent) => {
+        if (this.previewMode === "custom" && !this.isEditMode && !hasDragged) {
+          const boundTarget = this.nodeLinks[node.key];
+          if (boundTarget) {
+            e.stopPropagation();
+            e.preventDefault();
+            window.dispatchEvent(
+              new CustomEvent("markweave:open-note-link", { detail: { target: boundTarget } })
+            );
+            return;
+          }
+        }
         // 编辑模式下未发生拖动时，单击节点文字直接原地编辑
         if (!this.isEditMode || hasDragged) return;
         e.stopPropagation();
@@ -890,8 +915,24 @@ export class MermaidInteractor {
         this.openInlineNodeEditor(node, e);
       };
 
+      const onContextMenu = (e: MouseEvent) => {
+        if (this.previewMode !== "custom") return;
+        e.preventDefault();
+        e.stopPropagation();
+        window.dispatchEvent(
+          new CustomEvent("markweave:bind-diagram-link", {
+            detail: {
+              nodeKey: node.key,
+              label: node.labelText || node.key,
+              currentTarget: this.nodeLinks[node.key] || "",
+              onApply: (nextTarget: string) => this.applyNodeLink(node.key, nextTarget),
+            },
+          })
+        );
+      };
+
       const onDblClick = (e: MouseEvent) => {
-        // 任何模式下双击节点均可直接呼出原地文字编辑
+        if (this.previewMode !== "custom") return;
         e.stopPropagation();
         e.preventDefault();
         this.openInlineNodeEditor(node, e);
@@ -900,12 +941,14 @@ export class MermaidInteractor {
       node.el.addEventListener("pointerdown", onPointerDown);
       node.el.addEventListener("pointermove", onPointerMove);
       node.el.addEventListener("click", onClick);
+      node.el.addEventListener("contextmenu", onContextMenu);
       node.el.addEventListener("dblclick", onDblClick);
 
       this.cleanupFns.push(() => {
         node.el.removeEventListener("pointerdown", onPointerDown);
         node.el.removeEventListener("pointermove", onPointerMove);
         node.el.removeEventListener("click", onClick);
+        node.el.removeEventListener("contextmenu", onContextMenu);
         node.el.removeEventListener("dblclick", onDblClick);
       });
     });
@@ -968,15 +1011,22 @@ export class MermaidInteractor {
 
       if (this.isPanning) {
         e.preventDefault();
-        const dx = (e.clientX - this.panStartPointer.x) / this.currentZoom;
-        const dy = (e.clientY - this.panStartPointer.y) / this.currentZoom;
-        this.viewBoxOrigin.x -= dx;
-        this.viewBoxOrigin.y -= dy;
-        this.panStartPointer = { x: e.clientX, y: e.clientY };
-        this.svg.setAttribute(
-          "viewBox",
-          `${this.viewBoxOrigin.x} ${this.viewBoxOrigin.y} ${this.viewBoxOrigin.w} ${this.viewBoxOrigin.h}`
-        );
+        if (this.container.scrollWidth > this.container.clientWidth || this.zoomBase !== null) {
+          this.container.scrollLeft -= e.clientX - this.panStartPointer.x;
+          this.container.scrollTop -= e.clientY - this.panStartPointer.y;
+          this.panStartPointer = { x: e.clientX, y: e.clientY };
+        } else {
+          const scale = this.svg.getScreenCTM()?.a || 1;
+          const dx = (e.clientX - this.panStartPointer.x) / scale;
+          const dy = (e.clientY - this.panStartPointer.y) / scale;
+          this.viewBoxOrigin.x -= dx;
+          this.viewBoxOrigin.y -= dy;
+          this.panStartPointer = { x: e.clientX, y: e.clientY };
+          this.svg.setAttribute(
+            "viewBox",
+            `${this.viewBoxOrigin.x} ${this.viewBoxOrigin.y} ${this.viewBoxOrigin.w} ${this.viewBoxOrigin.h}`
+          );
+        }
       }
     };
 
@@ -1458,6 +1508,10 @@ export class MermaidInteractor {
     const portSpacing = 16;
     const srcPortOffset = (srcIdx - (sameSrcEdges.length - 1) / 2) * portSpacing;
     const tgtPortOffset = (tgtIdx - (sameTgtEdges.length - 1) / 2) * portSpacing;
+    const clampOffset = (offset: number, size: number) => {
+      const half = size * 0.35;
+      return Math.max(-half, Math.min(half, offset));
+    };
 
     // 避免中间主干交叠的多车道分流偏移 (Lane offset)
     const laneOffset = ((edgeIndex % 5) - 2) * 12;
@@ -1480,30 +1534,37 @@ export class MermaidInteractor {
     const isHorizontal = (yOverlap > -30 && absDx > 30) || (absDx > absDy * 0.75);
 
     if (isHorizontal) {
+      const srcY = sBox.cy + clampOffset(srcPortOffset, srcNode.bbox.height);
+      const tgtY = tBox.cy + clampOffset(tgtPortOffset, tgtNode.bbox.height);
       if (dx >= 0) {
         // Target 位于 Source 右侧：Source 从右端点出发，Target 从左端点进入
-        start = { x: sBox.right, y: sBox.cy + srcPortOffset };
-        end = { x: tBox.left, y: tBox.cy + tgtPortOffset };
+        start = { x: sBox.right, y: srcY };
+        end = { x: tBox.left, y: tgtY };
         exitDir = "right";
       } else {
         // Target 位于 Source 左侧：Source 从左端点出发，Target 从右端点进入
-        start = { x: sBox.left, y: sBox.cy + srcPortOffset };
-        end = { x: tBox.right, y: tBox.cy + tgtPortOffset };
+        start = { x: sBox.left, y: srcY };
+        end = { x: tBox.right, y: tgtY };
         exitDir = "left";
       }
     } else {
+      const srcX = sBox.cx + clampOffset(srcPortOffset, srcNode.bbox.width);
+      const tgtX = tBox.cx + clampOffset(tgtPortOffset, tgtNode.bbox.width);
       if (dy >= 0) {
         // Target 位于 Source 下方：Source 从底端点出发，Target 从顶端点进入
-        start = { x: sBox.cx + srcPortOffset, y: sBox.bottom };
-        end = { x: tBox.cx + tgtPortOffset, y: tBox.top };
+        start = { x: srcX, y: sBox.bottom };
+        end = { x: tgtX, y: tBox.top };
         exitDir = "down";
       } else {
         // Target 位于 Source 上方：Source 从顶端点出发，Target 从底端点进入
-        start = { x: sBox.cx + srcPortOffset, y: sBox.top };
-        end = { x: tBox.cx + tgtPortOffset, y: tBox.bottom };
+        start = { x: srcX, y: sBox.top };
+        end = { x: tgtX, y: tBox.bottom };
         exitDir = "up";
       }
     }
+
+    start = this.intersectShape(srcNode, start, isHorizontal);
+    end = this.intersectShape(tgtNode, end, isHorizontal);
 
     let pathD = "";
     let labelPos: Point = { x: (start.x + end.x) / 2, y: (start.y + end.y) / 2 };
@@ -1529,7 +1590,7 @@ export class MermaidInteractor {
       let waypoints: Point[];
 
       if (exitDir === "down" || exitDir === "up") {
-        const yMid = Math.round((sy + ey) / 2 + laneOffset);
+        const yMid = Math.round((sy + ey) / 2 + clampOffset(laneOffset, Math.abs(sy - ey)));
         waypoints = [
           { x: sx, y: sy },
           { x: sx, y: yMid },
@@ -1538,7 +1599,7 @@ export class MermaidInteractor {
         ];
         labelPos = { x: Math.round((sx + ex) / 2), y: yMid };
       } else {
-        const xMid = Math.round((sx + ex) / 2 + laneOffset);
+        const xMid = Math.round((sx + ex) / 2 + clampOffset(laneOffset, Math.abs(sx - ex)));
         waypoints = [
           { x: sx, y: sy },
           { x: xMid, y: sy },
@@ -1552,6 +1613,31 @@ export class MermaidInteractor {
     }
 
     return { pathD, labelPos };
+  }
+
+  private intersectShape(node: NodeTopology, port: Point, horizontal: boolean): Point {
+    const shape = node.shape;
+    const shapeMatrix = shape?.getCTM?.();
+    const nodeMatrix = node.el.getCTM?.();
+    if (!shape || !shapeMatrix || !nodeMatrix || typeof shape.isPointInFill !== "function") return port;
+
+    const matrix = shapeMatrix.inverse().multiply(nodeMatrix);
+    let inside = { ...port };
+    if (horizontal) inside.x = node.currentX + node.bbox.x + node.bbox.width / 2;
+    else inside.y = node.currentY + node.bbox.y + node.bbox.height / 2;
+    const contains = (point: Point) => shape.isPointInFill(matrix.transformPoint({
+      x: point.x - node.currentX,
+      y: point.y - node.currentY,
+    }));
+    if (contains(port) || !contains(inside)) return port;
+
+    let outer = port;
+    for (let step = 0; step < 10; step++) {
+      const midpoint = { x: (inside.x + outer.x) / 2, y: (inside.y + outer.y) / 2 };
+      if (contains(midpoint)) inside = midpoint;
+      else outer = midpoint;
+    }
+    return outer;
   }
 
   /**
@@ -1642,6 +1728,8 @@ export class MermaidInteractor {
   }
 
   public rerouteAllEdges(forceRecalculate: boolean = false) {
+    if (!this.svg || this.previewMode !== "custom") return;
+    const hasGroups = Boolean(this.svg.querySelector("g.cluster"));
     this.edgesList.forEach((edge, idx) => {
       const srcNode = this.nodesMap.get(edge.sourceKey);
       const tgtNode = this.nodesMap.get(edge.targetKey);
@@ -1653,21 +1741,19 @@ export class MermaidInteractor {
         Math.abs(tgtNode.dx) > 1 ||
         Math.abs(tgtNode.dy) > 1;
 
-      if (!hasMoved && !forceRecalculate && !this.activeCurveStyle) {
+      const root = edge.el.closest("g.root");
+      const nativeRoute = (!hasMoved && (!forceRecalculate || hasGroups)) || srcNode === tgtNode ||
+        srcNode.el.closest("g.root") !== root || tgtNode.el.closest("g.root") !== root;
+      if (nativeRoute) {
         edge.el.setAttribute("d", edge.initialD);
+        if (edge.labelEl && edge.initialLabelTransform !== null) {
+          edge.labelEl.setAttribute("transform", edge.initialLabelTransform);
+        }
         return;
       }
 
       const { pathD, labelPos } = this.calculateEdgeRoute(edge, idx);
       edge.el.setAttribute("d", pathD);
-
-      if (
-        !edge.el.classList.contains("edge-pattern-dots") &&
-        !edge.el.classList.contains("edge-pattern-dashed")
-      ) {
-        edge.el.style.strokeDasharray = "none";
-        edge.el.removeAttribute("stroke-dasharray");
-      }
 
       if (edge.labelEl) {
         edge.labelEl.setAttribute("transform", `translate(${labelPos.x}, ${labelPos.y})`);
@@ -1687,7 +1773,7 @@ export class MermaidInteractor {
     });
 
     const code = this.getCurrentCode();
-    const cleanCode = code.replace(POSITION_ANNOTATION_PATTERN_G, "").trim();
+    const cleanCode = code.replace(MERMAID_POSITION_COMMENT, "");
 
     if (!hasMoved) {
       if (cleanCode !== code) {
@@ -1706,29 +1792,37 @@ export class MermaidInteractor {
   private applySavedPositions() {
     const code = this.getCurrentCode();
     const match = POSITION_ANNOTATION_PATTERN.exec(code);
-    if (!match) return;
-
+    let positions: Record<string, unknown> = {};
     try {
-      const savedPositions = JSON.parse(match[1]) as Record<string, [number, number]>;
-      Object.entries(savedPositions).forEach(([key, [x, y]]) => {
-        const node = this.nodesMap.get(key);
-        if (node) {
-          node.currentX = x;
-          node.currentY = y;
-          node.dx = x - node.baseX;
-          node.dy = y - node.baseY;
-          node.el.setAttribute("transform", `translate(${x}, ${y})`);
-        }
-      });
-      this.rerouteAllEdges(true);
-    } catch (err) {
-      console.warn("[MermaidInteractor] 解析位置元数据失败:", err);
+      if (match) positions = JSON.parse(match[1]) ?? {};
+    } catch {
+      // Malformed comments fall back to the current Mermaid layout.
     }
+
+    this.nodesMap.forEach((node) => {
+      const point = positions[node.key];
+      const valid = Array.isArray(point) && point.length === 2 && point.every(Number.isFinite);
+      node.currentX = valid ? point[0] : node.baseX;
+      node.currentY = valid ? point[1] : node.baseY;
+      node.dx = node.currentX - node.baseX;
+      node.dy = node.currentY - node.baseY;
+      node.el.setAttribute("transform", valid ? `translate(${point[0]}, ${point[1]})` : node.initialTransform);
+    });
+  }
+
+  public syncSavedLayout() {
+    if (!this.svg || this.previewMode !== "custom") return;
+    this.applySavedPositions();
+    this.rerouteAllEdges(Boolean(readSourceMermaidCurve(this.getCurrentCode())));
+    this.syncLinkDecorations();
+    this.refreshCanvasBounds();
   }
 
   private cleanupListeners() {
     this.cleanupFns.forEach((fn) => fn());
     this.cleanupFns = [];
+    this.toolbarWrapEl?.remove();
+    this.toolbarWrapEl = null;
     this.toolbarEl?.remove();
     this.toolbarEl = null;
     this.closePopover();
@@ -1737,6 +1831,7 @@ export class MermaidInteractor {
     this.edgesList = [];
     this.isDraggingNode = false;
     this.activeNodeKey = null;
+    this.isPanning = false;
   }
 
   public destroy() {

@@ -1,0 +1,167 @@
+.ai-diagram-overlay .ty-modal-card {
+  box-sizing: border-box;
+  width: calc(100vw - 24px);
+  max-height: calc(100dvh - 24px);
+  padding: clamp(12px, 3vw, 24px);
+}
+
+.ai-diagram-overlay .ty-dialog-body {
+  min-height: 0;
+  max-height: none;
+  overflow: auto;
+}
+
+.ai-diagram-overlay .ty-dialog-body > * {
+  flex-shrink: 0;
+}
+
+.ai-diagram-controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px 14px;
+}
+
+.ai-diagram-controls label {
+  display: grid;
+  gap: 4px;
+  flex: 1 1 130px;
+  min-width: 0;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.ai-diagram-controls select {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.ai-diagram-field {
+  display: block;
+  margin-bottom: 4px;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.ai-diagram-overlay textarea {
+  box-sizing: border-box;
+  display: block;
+  width: 100%;
+  padding: 9px 10px;
+  border: 1px solid var(--border-color);
+  border-radius: 6px;
+  background: var(--bg-color);
+  color: var(--text-color);
+  font: inherit;
+  font-size: 14px;
+  line-height: 1.5;
+  resize: vertical;
+}
+
+.ai-diagram-overlay #ai-diagram-prompt {
+  min-height: calc(2lh + 20px);
+}
+
+.ai-diagram-panes {
+  display: grid;
+  grid-template-columns: minmax(220px, 2fr) minmax(0, 3fr);
+  align-items: stretch;
+  gap: 14px;
+}
+
+.ai-diagram-source-pane,
+.ai-diagram-preview-pane {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+}
+
+.ai-diagram-pane-header,
+.ai-diagram-preview-tools,
+.ai-diagram-zoom-tools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+}
+
+.ai-diagram-pane-header {
+  justify-content: space-between;
+  min-height: 36px;
+  margin-bottom: 4px;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.ai-diagram-pane-header .ty-btn {
+  padding: 4px 8px;
+  font-size: 12px;
+}
+
+.ai-diagram-zoom-tools .ty-btn {
+  min-width: 30px;
+}
+
+.ai-diagram-preview-tools .ty-btn[aria-pressed="true"] {
+  color: var(--primary-color);
+  border-color: var(--primary-color);
+}
+
+.ai-diagram-overlay .ty-btn:disabled {
+  cursor: default;
+  opacity: 0.5;
+}
+
+.ai-diagram-overlay #ai-diagram-code {
+  flex: 1 0 auto;
+  min-height: 250px;
+  background: var(--code-bg-color);
+  font-family: var(--monospace);
+  font-size: 12px;
+  white-space: pre;
+}
+
+.ai-diagram-preview.md-diagram-preview {
+  box-sizing: border-box;
+  display: flex;
+  flex: none;
+  align-items: safe center;
+  justify-content: safe center;
+  min-width: 0;
+  height: clamp(250px, 48dvh, 560px);
+  overflow: auto;
+  overflow-anchor: none;
+  padding: 12px;
+  border: 1px solid var(--border-color);
+  border-radius: 6px;
+  color: var(--meta-mark-color);
+  cursor: default;
+  font-size: 13px;
+}
+
+.ai-diagram-preview > svg {
+  flex: none;
+  margin: 0;
+  touch-action: auto;
+}
+
+.ai-diagram-preview:focus-visible {
+  outline-offset: -2px;
+}
+
+.ai-diagram-status {
+  min-height: 1.5em;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  color: var(--meta-mark-color);
+  font-size: 12px;
+}
+
+.ai-diagram-status.is-error {
+  color: var(--danger-color, #c03737);
+}
+
+@media (max-width: 700px) {
+  .ai-diagram-panes {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

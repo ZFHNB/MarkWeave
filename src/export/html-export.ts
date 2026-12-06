@@ -14,11 +14,17 @@ import whiteyTheme from "../styles/themes/whitey.css?inline";
 import nightTheme from "../styles/themes/night.css?inline";
 import baseTheme from "../styles/typora-theme.css?inline";
 import { getTheme } from "../platform/themes";
+import {
+  buildTemplateExtraCss,
+  type ExportTemplateId,
+} from "./slides-and-templates";
 
 export interface HtmlExportOptions {
   title?: string;
   /** 排版主题 id，与设置项保持一致 */
   themeId?: string;
+  /** 标准化排版模板 */
+  templateId?: ExportTemplateId;
   /** 深色主题背景下 Mermaid 也使用深色配色 */
   dark?: boolean;
   /** 预渲染的 Mermaid SVG（按文档顺序） */
@@ -59,14 +65,15 @@ function escapeHtml(input: string): string {
 export function buildExportCss(
   themeId?: string,
   dark?: boolean,
-  katexFontCss = ""
+  katexFontCss = "",
+  extraCss = ""
 ): string {
   const theme = themeId ? getTheme(themeId) : null;
   // 自定义主题的样式直接取自注册表，内置主题使用打包后的 CSS 文本
   const themeCss = (theme?.custom ? theme.css : themeId && THEME_CSS[themeId]) || "";
   const isDark = dark ?? Boolean(theme?.dark);
 
-  return [
+  const parts = [
     baseTheme,
     themeCss,
     katexCss,
@@ -96,7 +103,9 @@ body { background: ${isDark ? "#363b40" : "#fff"}; }
   body { background: #fff; }
 }
 `,
-  ].join("\n");
+  ];
+  if (extraCss) parts.push(extraCss);
+  return parts.join("\n");
 }
 
 /** 从文档标题生成目录 HTML（front matter 里 toc: true 时使用） */
@@ -207,7 +216,8 @@ async function inlineImages(
 
 export async function toStandaloneHtml(doc: PMNode, options: HtmlExportOptions = {}): Promise<string> {
   const title = options.title || "MarkWeave Document";
-  const css = buildExportCss(options.themeId, options.dark, options.katexFontCss);
+  const extraCss = buildTemplateExtraCss(options.templateId);
+  const css = buildExportCss(options.themeId, options.dark, options.katexFontCss, extraCss);
 
   const tocHtml = options.toc ? buildTocHtml(doc, options.tocDepth ?? 3) : "";
   const body = await inlineImages(

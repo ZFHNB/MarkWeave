@@ -4,6 +4,15 @@ import { applyTyporaInlineRules } from "./typora-inline-rules";
 import { applyTyporaBlockRules } from "./typora-block-rules";
 import { applyTaskListToDom } from "./task-list-rules";
 import { applyEmojiToDom } from "./emoji";
+import { MW_CANVAS_LANGUAGE, parseMwCanvas, serializeMwCanvas, type MwCanvas } from "../../drawing/mw-canvas";
+import {
+  MW_INK_LANGUAGE,
+  getDocumentInk,
+  parseMwDocumentInk,
+  reanchorDocumentInk,
+  serializeMwDocumentInk,
+  type MwDocumentInk,
+} from "../../drawing/document-ink";
 import {
   annotateReferenceLinks,
   extractLinkReferences,
@@ -69,9 +78,36 @@ function currentParser(): MarkdownItInstance {
 }
 
 /**
+ * 对非外部 URL 的相对路径（如 `./02-接口规范.md`）按 UTF-8 解码高字节百分号序列，
+ * 避免 `markdown-it` normalizeLink 将中文文件名编码成 `./02-%E6%8E%A5...`，
+ * 同时保留 `%20` / `%23` / `%3F` 等合法分隔/空格转义。
+ */
+export function decodeRelativeUtf8Uri(uri: string): string {
+  if (!uri || typeof uri !== "string") return uri;
+  const trimmed = uri.trim();
+  if (/^(?:https?:|data:|blob:|mailto:|javascript:|#)/i.test(trimmed)) {
+    return uri;
+  }
+  if (!/%[89A-Fa-f][0-9A-Fa-f]/.test(uri)) {
+    return uri;
+  }
+  return uri.replace(/(?:%[89A-Fa-f][0-9A-Fa-f])+/g, (seq) => {
+    try {
+      return decodeURIComponent(seq);
+    } catch {
+      return seq;
+    }
+  });
+}
+
+/**
  * 将 Markdown 纯文本解析为 ProseMirror 文档对象模型 (AST)
  */
-export function markdownToDoc(markdownText: string, schema: Schema): PMNode {
+export function markdownToDoc(
+  markdownText: string,
+  schema: Schema,
+  options?: { allowMwCanvas?: boolean },
+): PMNode {
   // 处理空字符串或纯空白文档，确保返回纯净空段落
   if (!markdownText || !markdownText.trim()) {
     return schema.nodes.doc.createAndFill() || schema.node("doc", null, [schema.node("paragraph")]);
@@ -85,12 +121,13 @@ export function markdownToDoc(markdownText: string, schema: Schema): PMNode {
   // 这里换成占位符，解析完成后再还原。
   const PIPE_PLACEHOLDER = "MWPIPEESCAPEDPLACEHOLDER";
   // 注意正则要匹配「反斜杠 + 竖线」两个字符：\\\| → \|
-  let processedInput = markdownText.replace(/\\\|/g, PIPE_PLACEHOLDER);
-
-  // 1. 特殊块预处理 (如数学公式块 $$ ... $$)
-  let processed = processedInput.replace(/\$\$([\s\S]*?)\$\$/g, (_match, formula) => {
-    return `<div data-math-block="true" data-formula="${encodeURIComponent(formula.trim())}"></div>`;
+  const parser = currentParser();
+  const { markdown, payloads } = protectDrawingFences(markdownText, parser, (source) => {
+    return source.replace(/\\\|/g, PIPE_PLACEHOLDER).replace(/\$\$([\s\S]*?)\$\$/g, (_match, formula) => {
+      return `<div data-math-block="true" data-formula="${encodeURIComponent(formula.trim())}"></div>`;
+    });
   });
+  let processed = markdown;
 
   // 1.1 引用式链接：提取定义，并插入占位块以保留定义节点
   const { references, definitions } = extractLinkReferences(processed);
@@ -99,7 +136,7 @@ export function markdownToDoc(markdownText: string, schema: Schema): PMNode {
   }
 
   // 2. 将 Markdown 转为标准 HTML DOM
-  const renderedHTML = currentParser().render(processed);
+  const renderedHTML = parser.render(processed);
   const tempDiv = document.createElement("div");
   tempDiv.innerHTML = renderedHTML;
 
@@ -133,6 +170,14 @@ export function markdownToDoc(markdownText: string, schema: Schema): PMNode {
       anchor.setAttribute("data-anchor", slug);
     }
   });
+  tempDiv.querySelectorAll("a[href]").forEach((anchor) => {
+    const href = anchor.getAttribute("href");
+    if (href) anchor.setAttribute("href", decodeRelativeUtf8Uri(href));
+  });
+  tempDiv.querySelectorAll("img[src]").forEach((img) => {
+    const src = img.getAttribute("src");
+    if (src) img.setAttribute("src", decodeRelativeUtf8Uri(src));
+  });
 
   // 将数学公式占位节点还原
   tempDiv.querySelectorAll("div[data-math-block]").forEach((el) => {
@@ -156,14 +201,116 @@ export function markdownToDoc(markdownText: string, schema: Schema): PMNode {
   applyEmojiToDom(tempDiv);
 
   // 4. 使用 ProseMirror DOMParser 生成强类型 Document AST
-  const pmParser = DOMParser.fromSchema(schema);
-  return pmParser.parse(tempDiv);
+  const scenes = new Map<HTMLElement, MwCanvas>();
+  let activeInk: { pre: HTMLElement; ink: MwDocumentInk } | undefined;
+  for (const code of tempDiv.querySelectorAll<HTMLElement>("pre > code")) {
+    const payload = payloads.get(code.className);
+    if (!payload) continue;
+    const pre = code.parentElement!;
+    if (options?.allowMwCanvas && schema.topNodeType.spec.attrs?.mwInk && payload.topLevel &&
+      pre.parentElement === tempDiv && payload.info === MW_INK_LANGUAGE) {
+      const ink = parseMwDocumentInk(payload.content);
+      if (ink) activeInk = { pre, ink };
+    }
+    const scene = options?.allowMwCanvas && schema.nodes.mw_canvas && payload.info === MW_CANVAS_LANGUAGE
+      ? parseMwCanvas(payload.content)
+      : null;
+    if (scene) {
+      const marker = document.createElement("div");
+      scenes.set(marker, scene);
+      pre.replaceWith(marker);
+    } else {
+      pre.setAttribute("data-params", payload.info);
+      code.textContent = payload.content.replace(/\n$/, "");
+    }
+  }
+  // Save emits active metadata last. Keep earlier valid fences as user-visible examples.
+  activeInk?.pre.remove();
+  const defaultParser = DOMParser.fromSchema(schema);
+  const pmParser = scenes.size === 0 ? defaultParser : new DOMParser(schema, [
+    { tag: "div", node: "mw_canvas", getAttrs: (element) => {
+      const scene = scenes.get(element as HTMLElement);
+      return scene ? { scene } : false;
+    } },
+    ...defaultParser.rules,
+  ]);
+  const parsed = pmParser.parse(tempDiv);
+  return activeInk ? parsed.type.create({ ...parsed.attrs, mwInk: reanchorDocumentInk(activeInk.ink, parsed) }, parsed.content) : parsed;
+}
+
+/** Keep fence bodies opaque to Markdown extensions that preprocess the raw source. */
+function protectDrawingFences(
+  source: string,
+  parser: MarkdownItInstance,
+  processPlainSource: (source: string) => string,
+) {
+  const payloads = new Map<string, { info: string; content: string; topLevel: boolean }>();
+  if (!source.includes(MW_CANVAS_LANGUAGE) && !source.includes(MW_INK_LANGUAGE)) {
+    return { markdown: processPlainSource(source), payloads };
+  }
+  const lines = source.split(/\r\n|\r|\n/);
+  const pieces: string[] = [];
+  let plainStart = 0;
+  let marker = "mw-drawing-fence-";
+  while (source.includes(marker)) marker += "-";
+  for (const token of parser.parse(source, {})) {
+    const info = token.info.trim();
+    if (token.type !== "fence" || !token.map || !isDrawingFence(info)) continue;
+    const [start, end] = token.map;
+    if (start > plainStart) pieces.push(processPlainSource(lines.slice(plainStart, start).join("\n")));
+    const language = `${marker}${payloads.size}`;
+    const opening = lines[start];
+    lines[start] = opening.slice(0, opening.indexOf(token.markup) + token.markup.length) + language;
+    for (let i = start + 1; i < end; i++) {
+      // Prevent reference-definition extraction. Fence boundaries and list/quote prefixes stay intact.
+      lines[i] = lines[i].replace(/\[/g, "x");
+    }
+    pieces.push(lines.slice(start, end).join("\n"));
+    plainStart = end;
+    payloads.set(`language-${language}`, { info, content: token.content, topLevel: token.level === 0 });
+  }
+  if (!payloads.size) return { markdown: processPlainSource(source), payloads };
+  if (plainStart < lines.length) pieces.push(processPlainSource(lines.slice(plainStart).join("\n")));
+  return { markdown: pieces.join("\n"), payloads };
+}
+
+function isDrawingFence(info: string): boolean {
+  const [language] = info.split(/\s/, 1);
+  return language === MW_CANVAS_LANGUAGE || language === MW_INK_LANGUAGE;
+}
+
+/** Split the active metadata while retaining the rest of the editable source verbatim. */
+export function splitDocumentInk(source: string): { markdown: string; ink: MwDocumentInk | null } {
+  if (!source.includes(MW_INK_LANGUAGE)) return { markdown: source, ink: null };
+  let active: { range: [number, number]; ink: MwDocumentInk } | undefined;
+  for (const token of currentParser().parse(source, {})) {
+    if (token.type !== "fence" || token.level !== 0 || !token.map || token.info.trim() !== MW_INK_LANGUAGE) continue;
+    const ink = parseMwDocumentInk(token.content);
+    if (ink) active = { range: token.map, ink };
+  }
+  if (!active) return { markdown: source, ink: null };
+
+  const lineOffsets = [0];
+  for (const match of source.matchAll(/\r\n|\n|\r/g)) lineOffsets.push(match.index + match[0].length);
+  const [first, end] = active.range;
+  // The token range includes the closing line's own terminator.
+  const startOffset = lineOffsets[first];
+  const endOffset = lineOffsets[end] ?? source.length;
+  const markdown = source.slice(0, startOffset) + source.slice(endOffset);
+  return { markdown, ink: active.ink };
+}
+
+export function withDocumentInk(markdown: string, ink: MwDocumentInk): string {
+  const body = markdown.replace(/(?:\r\n|\n|\r)+$/, "");
+  const fence = "```";
+  const metadata = fence + MW_INK_LANGUAGE + "\n" + serializeMwDocumentInk(ink) + "\n" + fence;
+  return body.trim() ? body + "\n\n" + metadata : metadata;
 }
 
 /**
  * 将 ProseMirror Document AST 序列化回标准 Markdown (复刻 Typora toMark())
  */
-export function docToMarkdown(doc: PMNode): string {
+export function docToMarkdown(doc: PMNode, options?: { includeDocumentInk?: boolean; keepEmptyDocumentInk?: boolean }): string {
   const result: string[] = [];
 
   function serializeNode(node: PMNode, depth = 0): string {
@@ -196,10 +343,24 @@ export function docToMarkdown(doc: PMNode): string {
 
       case "code_block": {
         const lang = node.attrs.params || "";
+        if (isDrawingFence(lang)) {
+          const body = node.textContent;
+          const delimiter = lang.includes("`") ? "~" : "`";
+          const closing = delimiter === "~" ? /^ {0,3}(~{3,})[ \t]*$/gm : /^ {0,3}(`{3,})[ \t]*$/gm;
+          let fenceLength = 3;
+          for (const [, run] of body.matchAll(closing)) {
+            fenceLength = Math.max(fenceLength, run.length + 1);
+          }
+          const fence = delimiter.repeat(fenceLength);
+          return `${fence}${lang}\n${body}\n${fence}`;
+        }
         // 去掉编辑器可能残留的单个尾部换行，避免往返后多出空行
         const body = node.textContent.replace(/\n$/, "");
         return `\`\`\`${lang}\n${body}\n\`\`\``;
       }
+
+      case "mw_canvas":
+        return `\`\`\`${MW_CANVAS_LANGUAGE}\n${serializeMwCanvas(node.attrs.scene)}\n\`\`\``;
 
       case "math_block": {
         return `$$\n${node.attrs.formula || ""}\n$$`;
@@ -408,10 +569,11 @@ export function docToMarkdown(doc: PMNode): string {
             : `[${piece}][${mark.attrs.reference}]`;
         }
         const title = mark.attrs.title ? ` "${mark.attrs.title}"` : "";
-        return `[${piece}](${mark.attrs.href}${title})`;
+        const href = decodeRelativeUtf8Uri(String(mark.attrs.href || ""));
+        return `[${piece}](${href}${title})`;
       }
       case "inline_math": {
-        const formula = mark.attrs.formula || piece;
+        const formula = piece || mark.attrs.formula || "";
         return `$${inTable ? formula.replace(/\|/g, "\\|") : formula}$`;
       }
       default:
@@ -492,6 +654,7 @@ export function docToMarkdown(doc: PMNode): string {
       if (child.type.name === "image") {
         const width = child.attrs.width;
         const align = child.attrs.align;
+        const src = decodeRelativeUtf8Uri(String(child.attrs.src || ""));
         if (width || align) {
           // 带尺寸的图片只能用 HTML 语法表达（Typora 同样如此）
           const alt = String(child.attrs.alt || "");
@@ -501,13 +664,13 @@ export function docToMarkdown(doc: PMNode): string {
           const widthAttr = width ? ` width="${width}"` : "";
           const alignAttr = align ? ` data-align="${align}"` : "";
           pieces.push({
-            text: `<img src="${child.attrs.src}" alt="${alt}"${titleAttr}${widthAttr}${alignAttr} />`,
+            text: `<img src="${src}" alt="${alt}"${titleAttr}${widthAttr}${alignAttr} />`,
             marks: [],
           });
         } else {
           const title = child.attrs.title ? ` "${child.attrs.title}"` : "";
           pieces.push({
-            text: `![${child.attrs.alt || ""}](${child.attrs.src}${title})`,
+            text: `![${child.attrs.alt || ""}](${src}${title})`,
             marks: [],
           });
         }
@@ -532,6 +695,11 @@ export function docToMarkdown(doc: PMNode): string {
     result.push(serializeNode(child));
   });
 
+  const ink = getDocumentInk(doc) ?? (options?.keepEmptyDocumentInk ? { version: 1 as const, strokes: [] } : null);
+  if (ink && options?.includeDocumentInk !== false) {
+    const bodyEnd = result.findLastIndex((block) => block !== "") + 1;
+    return withDocumentInk(result.slice(0, bodyEnd).join("\n\n"), ink);
+  }
   const joined = result.join("\n\n");
   return joined.trim() === "" ? "" : joined;
 }
@@ -552,7 +720,7 @@ export function blockSpans(doc: PMNode): BlockSpan[] {
   // 偏移必须落在「整篇序列化结果」上，不能逐块单独序列化再累加：
   // 表格行、列表项在单块与整篇输出中的换行方式不同，累加会越偏越多。
   // 这里用单块长度做预估，再在实际文本上校正到最近的块边界。
-  const full = docToMarkdown(doc);
+  const full = docToMarkdown(doc, { includeDocumentInk: false });
   const spans: BlockSpan[] = [];
   let cursor = 0;
 
@@ -575,7 +743,7 @@ export function blockSpans(doc: PMNode): BlockSpan[] {
 /** 取某块在整篇序列化结果中的文本（供调用方显示/校验） */
 export function blockSpanText(doc: PMNode, index: number): string {
   const spans = blockSpans(doc);
-  const full = docToMarkdown(doc);
+  const full = docToMarkdown(doc, { includeDocumentInk: false });
   const span = spans[index];
   return span ? full.slice(span.start, span.end) : "";
 }

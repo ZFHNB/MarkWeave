@@ -38,6 +38,15 @@ function isEscaped(src: string, pos: number): boolean {
   return backslashes % 2 === 1;
 }
 
+/**
+ * 单字符定界符（如 `~` / `^`）必须排除双写定界符（如 `~~` 删除线），
+ * 否则单 `~` 规则会错误吞掉 `~~删除线~~` 的首尾 `~`。
+ */
+function isDoubledSingleDelimiter(src: string, pos: number, delimiter: string): boolean {
+  if (delimiter.length !== 1) return false;
+  return src[pos + 1] === delimiter || (pos > 0 && src[pos - 1] === delimiter);
+}
+
 function findClosing(
   src: string,
   start: number,
@@ -48,7 +57,7 @@ function findClosing(
   while (index < maxLength) {
     const found = src.indexOf(delimiter, index);
     if (found === -1 || found >= maxLength) return -1;
-    if (!isEscaped(src, found)) {
+    if (!isEscaped(src, found) && !isDoubledSingleDelimiter(src, found, delimiter)) {
       // 内部不能为空，也不能以空白开头/结尾
       const inner = src.slice(start, found);
       if (inner.length > 0 && !/^\s/.test(inner) && !/\s$/.test(inner)) {
@@ -73,6 +82,7 @@ function delimitedInlineRule(
 
     if (src.slice(start, start + delimiter.length) !== delimiter) return false;
     if (isEscaped(src, start)) return false;
+    if (isDoubledSingleDelimiter(src, start, delimiter)) return false;
 
     const contentStart = start + delimiter.length;
     const end = findClosing(src, contentStart, delimiter, max);
@@ -105,10 +115,14 @@ function inlineMathRule(state: any, silent: boolean): boolean {
   if (isEscaped(src, start)) return false;
   // 排除 $$（块级公式由预处理处理）
   if (src[start + 1] === "$") return false;
+  // Pandoc/GFM 规范：开启 `$` 后紧跟空白视为普通字符
+  if (/\s/.test(src[start + 1] || "")) return false;
 
   let end = -1;
   for (let i = start + 1; i < max; i++) {
+    if (src[i] === "\n") break;
     if (src[i] === "$" && !isEscaped(src, i)) {
+      if (src[i + 1] === "$") continue;
       end = i;
       break;
     }
@@ -117,6 +131,8 @@ function inlineMathRule(state: any, silent: boolean): boolean {
 
   const formula = src.slice(start + 1, end);
   if (!formula.trim() || /^\s/.test(formula) || /\s$/.test(formula)) return false;
+  // 闭合 `$` 紧跟数字视为货币金额区间等，不当作公式
+  if (/^\d/.test(src[end + 1] || "")) return false;
 
   if (!silent) {
     const token = state.push("inline_math", "span", 0);
@@ -129,11 +145,15 @@ function inlineMathRule(state: any, silent: boolean): boolean {
   return true;
 }
 
-let applied = false;
+/**
+ * 按 MarkdownIt 实例去重（而非模块级 boolean），避免 `parserCache.clear()` 后
+ * 新建的解析器实例遗漏高亮/上下标/行内公式等扩展规则。
+ */
+const appliedInstances = new WeakSet<object>();
 
 export function applyTyporaInlineRules(md: MarkdownItLike): MarkdownItLike {
-  if (applied) return md;
-  applied = true;
+  if (appliedInstances.has(md)) return md;
+  appliedInstances.add(md);
 
   // 高亮 ==text==
   md.inline.ruler.before(
@@ -149,7 +169,7 @@ export function applyTyporaInlineRules(md: MarkdownItLike): MarkdownItLike {
     delimitedInlineRule("^", "superscript", "sup", "md-superscript")
   );
 
-  // 下标 ~text~（strikethrough 是 ~~，因此单 ~ 不会冲突）
+  // 下标 ~text~（单 `~` 已显式排除 `~~`，因此不会干扰删除线）
   md.inline.ruler.before(
     "strikethrough",
     "typora_subscript",
@@ -166,28 +186,16 @@ export function applyTyporaInlineRules(md: MarkdownItLike): MarkdownItLike {
     )}">${escapeHtml(token.content || "")}</span>`;
   };
 
-  // 软换行保留。
-  //
-  // 默认（breaks: false）markdown-it 会把单个换行渲染成普通空格，
-  // 段落内的折行信息在这一步就永久丢失——往返时 "a\nb" 变成 "a b"。
-  // 这里改写 softbreak 的渲染：输出带标记的 br，
-  // schema 解析时据此生成 hard_break 并记录它是"软"换行（无尾部两空格）。
-  md.renderer.rules.softbreak = () => '<br data-softbreak="true">';
+  // 软换行保留（当偏好开启 breaks 时按硬换行 <br> 处理，否则打标 data-softbreak 以保真往返）。
+  md.renderer.rules.softbreak = (_tokens: any[], _idx: number, options: { breaks?: boolean }) =>
+    options?.breaks ? "<br>\n" : '<br data-softbreak="true">';
 
   // 原始 HTML 原样保留。
-  //
-  // schema 里没有"任意 HTML"节点，若不拦截，标签会被剥掉只剩文字
-  // （<details>、<kbd>、<!-- 注释 --> 全部丢失）。这里渲染成带原文的
-  // 占位元素，由 schema 的 html_block / html_inline 接手。
   md.renderer.rules.html_block = (tokens: any[], idx: number) => {
     const raw = tokens[idx].content || "";
-    // 解析器内部插入的占位标签（公式块、引用式链接定义）不是用户内容，
-    // 必须原样输出，否则会被包成 html_block 而与下游处理错位。
     if (/^<div[^>]*(data-math-block|md-link-def|data-ref-id)/.test(raw.trim())) {
       return raw;
     }
-    // <img> 也原样输出：宽度/对齐属性要落到 schema 的 image 节点上，
-    // 包成 html_block 就变成不透明文本，尺寸信息会读不出来。
     if (/^<img\b/i.test(raw.trim())) {
       return raw;
     }

@@ -136,7 +136,11 @@ function footnoteRefRule(state: any, silent: boolean): boolean {
   return true;
 }
 
+const appliedBlockInstances = new WeakSet<object>();
+
 export function applyTyporaBlockRules(md: MdLike): MdLike {
+  if (appliedBlockInstances.has(md)) return md;
+  appliedBlockInstances.add(md);
   md.block.ruler.before("hr", "typora_front_matter", frontMatterRule, {
     alt: ["paragraph", "reference", "blockquote", "list"],
   });

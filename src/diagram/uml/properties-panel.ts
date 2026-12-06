@@ -10,7 +10,7 @@
 import type { UMLNode } from "./model";
 
 export interface PropertiesPanelOptions {
-  onChange: (patch: Partial<UMLNode>) => void;
+  onChange: (patch: Partial<UMLNode>, nodeId: string) => void;
   onAlign?: (mode: "left" | "center" | "right" | "top" | "middle" | "bottom") => void;
   onDelete?: () => void;
 }
@@ -27,6 +27,10 @@ export class UmlPropertiesPanel {
   readonly dom: HTMLElement;
   private options: PropertiesPanelOptions;
   private currentId: string | null = null;
+  private pending = new Map<HTMLInputElement | HTMLTextAreaElement, {
+    timer: ReturnType<typeof setTimeout>;
+    commit: () => void;
+  }>();
 
   constructor(options: PropertiesPanelOptions) {
     this.options = options;
@@ -39,10 +43,19 @@ export class UmlPropertiesPanel {
     this.dom.innerHTML = `<div class="uml-props-empty">未选中图形<br><span>点击画布中的图形以编辑属性</span></div>`;
   }
 
-  /** 选中集变化时调用 */
+  previewSize(node: Pick<UMLNode, "id" | "width" | "height">): void {
+    if (this.currentId !== node.id) return;
+    const width = this.dom.querySelector<HTMLInputElement>("#uml-prop-width");
+    const height = this.dom.querySelector<HTMLInputElement>("#uml-prop-height");
+    if (width) width.value = String(Math.round(node.width));
+    if (height) height.value = String(Math.round(node.height));
+  }
+
+  /** 选中集或所选图形的已提交属性变化时调用 */
   update(nodes: UMLNode[]): void {
+    this.cancelPending();
+    this.currentId = nodes.length === 1 ? nodes[0].id : null;
     if (nodes.length === 0) {
-      this.currentId = null;
       this.renderEmpty();
       return;
     }
@@ -52,8 +65,41 @@ export class UmlPropertiesPanel {
       return;
     }
 
-    this.currentId = nodes[0].id;
     this.renderSingle(nodes[0]);
+  }
+
+  flushPending(): void {
+    for (const { commit } of this.pending.values()) commit();
+  }
+
+  cancelPending(): void {
+    for (const { timer } of this.pending.values()) clearTimeout(timer);
+    this.pending.clear();
+  }
+
+  private bindDebouncedInput(
+    input: HTMLInputElement | HTMLTextAreaElement,
+    delay: number,
+    onCommit: (value: string) => void,
+  ): void {
+    let lastValue = input.value;
+    const cancel = () => {
+      const pending = this.pending.get(input);
+      if (pending) clearTimeout(pending.timer);
+      this.pending.delete(input);
+    };
+    const commit = () => {
+      cancel();
+      if (!this.dom.contains(input) || input.value === lastValue) return;
+      lastValue = input.value;
+      onCommit(lastValue);
+    };
+    input.addEventListener("input", () => {
+      cancel();
+      this.pending.set(input, { timer: setTimeout(commit, delay), commit });
+    });
+    input.addEventListener("change", commit);
+    input.addEventListener("blur", commit);
   }
 
   private renderMulti(count: number): void {
@@ -100,7 +146,7 @@ export class UmlPropertiesPanel {
         <div class="uml-props-swatches" id="uml-prop-textcolors">
           ${LINE_COLORS.map(
             (c) =>
-              `<button type="button" class="uml-swatch" data-color="${c}" style="background:${c}" title="${c}"></button>`
+              `<button type="button" class="uml-swatch${c === node.textColor ? " is-active" : ""}" data-color="${c}" style="background:${c}" title="${c}"></button>`
           ).join("")}
         </div>
       </div>
@@ -110,18 +156,18 @@ export class UmlPropertiesPanel {
         <div class="uml-props-swatches" id="uml-prop-fills">
           ${SWATCHES.map(
             (c) =>
-              `<button type="button" class="uml-swatch" data-color="${c}" style="background:${c}" title="${c}"></button>`
+              `<button type="button" class="uml-swatch${c === node.fill ? " is-active" : ""}" data-color="${c}" style="background:${c}" title="${c}"></button>`
           ).join("")}
-          <button type="button" class="uml-swatch uml-swatch-none" data-color="" title="跟随主题">◌</button>
+          <button type="button" class="uml-swatch uml-swatch-none${node.fill ? "" : " is-active"}" data-color="" title="跟随主题">◌</button>
         </div>
 
         <label class="uml-props-label">描边色</label>
         <div class="uml-props-swatches" id="uml-prop-strokes">
           ${LINE_COLORS.map(
             (c) =>
-              `<button type="button" class="uml-swatch" data-color="${c}" style="background:${c}" title="${c}"></button>`
+              `<button type="button" class="uml-swatch${c === node.stroke ? " is-active" : ""}" data-color="${c}" style="background:${c}" title="${c}"></button>`
           ).join("")}
-          <button type="button" class="uml-swatch uml-swatch-none" data-color="" title="跟随主题">◌</button>
+          <button type="button" class="uml-swatch uml-swatch-none${node.stroke ? "" : " is-active"}" data-color="" title="跟随主题">◌</button>
         </div>
 
         <label class="uml-props-label">描边粗细</label>
@@ -143,9 +189,16 @@ export class UmlPropertiesPanel {
           <label>高 <input class="uml-props-num" type="number" id="uml-prop-height" min="20" max="2000" value="${Math.round(node.height)}" /></label>
         </div>
       </div>
+
+      <div class="uml-props-section">
+        <label class="uml-props-label" for="uml-prop-linktarget">关联笔记锚点</label>
+        <input class="uml-props-num" type="text" id="uml-prop-linktarget"
+          placeholder="例如：架构设计.md#缓存策略"
+          value="${escapeHtml(node.linkTarget || "")}" />
+      </div>
     `;
 
-    this.bindSingle();
+    this.bindSingle(node.id);
   }
 
   private bindCommon(): void {
@@ -160,17 +213,13 @@ export class UmlPropertiesPanel {
     });
   }
 
-  private bindSingle(): void {
-    const emit = (patch: Partial<UMLNode>) => this.options.onChange(patch);
+  private bindSingle(nodeId: string): void {
+    const emit = (patch: Partial<UMLNode>) => this.options.onChange(patch, nodeId);
 
     // 文字：输入即更新（防抖避免大量历史）
     const textEl = this.dom.querySelector<HTMLTextAreaElement>("#uml-prop-text");
     if (textEl) {
-      let timer: ReturnType<typeof setTimeout> | null = null;
-      textEl.addEventListener("input", () => {
-        if (timer) clearTimeout(timer);
-        timer = setTimeout(() => emit({ text: textEl.value }), 350);
-      });
+      this.bindDebouncedInput(textEl, 350, (text) => emit({ text }));
     }
 
     // 字号
@@ -190,9 +239,9 @@ export class UmlPropertiesPanel {
     });
 
     // 颜色面板
-    this.bindSwatches("#uml-prop-fills", "fill");
-    this.bindSwatches("#uml-prop-strokes", "stroke");
-    this.bindSwatches("#uml-prop-textcolors", "textColor");
+    this.bindSwatches("#uml-prop-fills", "fill", emit);
+    this.bindSwatches("#uml-prop-strokes", "stroke", emit);
+    this.bindSwatches("#uml-prop-textcolors", "textColor", emit);
 
     // 描边粗细
     const swEl = this.dom.querySelector<HTMLInputElement>("#uml-prop-strokewidth");
@@ -221,13 +270,23 @@ export class UmlPropertiesPanel {
     };
     wEl?.addEventListener("change", emitSize);
     hEl?.addEventListener("change", emitSize);
+
+    // 关联笔记锚点
+    const linkEl = this.dom.querySelector<HTMLInputElement>("#uml-prop-linktarget");
+    if (linkEl) {
+      this.bindDebouncedInput(linkEl, 300, (value) => emit({ linkTarget: value.trim() || undefined }));
+    }
   }
 
-  private bindSwatches(selector: string, field: "fill" | "stroke" | "textColor"): void {
+  private bindSwatches(
+    selector: string,
+    field: "fill" | "stroke" | "textColor",
+    emit: (patch: Partial<UMLNode>) => void,
+  ): void {
     this.dom.querySelectorAll<HTMLElement>(`${selector} .uml-swatch`).forEach((btn) => {
       btn.addEventListener("click", () => {
         const color = btn.dataset.color || undefined;
-        this.options.onChange({ [field]: color } as Partial<UMLNode>);
+        emit({ [field]: color });
         // 高亮当前选中
         this.dom
           .querySelectorAll(`${selector} .uml-swatch`)

@@ -224,6 +224,16 @@ export class UMLEditorState {
     return true;
   }
 
+  /** 不写历史的高频连线更新（用于拖动拐点控制点） */
+  updateEdgeTransient(id: string, patch: Partial<UMLEdge>): boolean {
+    const index = this.doc.edges.findIndex((e) => e.id === id);
+    if (index === -1) return false;
+    this.doc.edges[index] = { ...this.doc.edges[index], ...patch, id };
+    this.dirty = true;
+    this.onChange?.(this.doc);
+    return true;
+  }
+
   removeEdge(id: string): boolean {
     const index = this.doc.edges.findIndex((e) => e.id === id);
     if (index === -1) return false;
@@ -280,6 +290,12 @@ const SHAPE_LABELS: Record<ShapeKind, string> = {
   hexagon: "六边形",
   star: "星形",
   note: "便签",
+  uml_class: "UML 类",
+  uml_interface: "UML 接口",
+  uml_component: "UML 组件",
+  uml_database: "数据库",
+  uml_actor: "参与者",
+  uml_lifeline: "时序生命线",
 };
 
 function shapeLabel(kind: ShapeKind): string {

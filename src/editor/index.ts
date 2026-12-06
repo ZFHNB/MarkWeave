@@ -1,22 +1,35 @@
 import { EditorState, TextSelection, Selection } from "prosemirror-state";
 import { EditorView } from "prosemirror-view";
 import type { Node as PMNode } from "prosemirror-model";
-import { history, undo, redo } from "prosemirror-history";
+import { closeHistory, history, isHistoryTransaction, undo, redo } from "prosemirror-history";
 import { keymap } from "prosemirror-keymap";
-import { baseKeymap, toggleMark, setBlockType, wrapIn } from "prosemirror-commands";
+import { baseKeymap, chainCommands, toggleMark, setBlockType, wrapIn } from "prosemirror-commands";
 import { splitListItem, liftListItem, sinkListItem } from "prosemirror-schema-list";
 
 import { schema } from "./schema";
+import { getDocumentInk } from "../drawing/document-ink";
+import { DocumentInkOverlay } from "./document-ink-overlay";
+import { createDocumentInkPlugin } from "./plugins/document-ink";
 import { createSyntaxFoldingPlugin } from "./plugins/syntax-folding";
 import { createCodeHighlightPlugin } from "./code/highlight-plugin";
 import { buildInputRules } from "./plugins/input-rules";
 import { CodeBlockView } from "./nodeviews/code-block";
 import { MathBlockView } from "./nodeviews/math-block";
+import { MwCanvasView } from "./nodeviews/mw-canvas";
 import { TaskItemView } from "./nodeviews/task-item";
 import { TocView } from "./nodeviews/toc";
 import { YamlFrontmatterView } from "./nodeviews/yaml-frontmatter";
+import {
+  FootnoteDefView,
+  FootnoteRefView,
+  createFootnoteSyncPlugin,
+} from "./nodeviews/footnote";
 import { createFootnoteHoverPlugin } from "./plugins/footnote-hover";
 import { createEmojiAutocompletePlugin } from "./plugins/emoji-autocomplete";
+import { createSlashMenuPlugin } from "./plugins/slash-menu";
+import { createWikilinkPlugin } from "./plugins/wikilinks";
+import type { NoteLinkCandidate } from "../workspace/backlinks";
+import { createSelectionBubblePlugin, type SelectionBubbleAiAction } from "./plugins/selection-bubble";
 import { createSearchPlugin } from "./search/search-plugin";
 import { SearchPanel } from "./search/search-panel";
 import { ContextMenu } from "./context-menu";
@@ -24,9 +37,16 @@ import { createTypewriterPlugin } from "./plugins/typewriter";
 import { createImagePlugin } from "./plugins/images";
 import { createAutoPairPlugin } from "./plugins/auto-pair";
 import { createCodeIndentPlugin } from "./plugins/code-indent";
-import { createBlockDragPlugin } from "./plugins/block-drag";
+import { blockDragKey, createBlockDragPlugin } from "./plugins/block-drag";
 import { createImageResolvePlugin, resolveImageSrc } from "./plugins/image-resolve";
+import type { UMLDocument } from "../diagram/uml/model";
 import { ImageView } from "./nodeviews/image";
+import {
+  DEFAULT_MERMAID_TEMPLATE,
+  INSERT_CATALOG,
+  type InsertActionId,
+} from "./insert-catalog";
+import { openMenuAt, type MenuItem } from "../ui/components";
 import {
   jumpToTop,
   jumpToBottom,
@@ -36,6 +56,9 @@ import {
   clearFormatting,
   toggleTaskStatus,
   insertBlockAfterCurrent,
+  insertBlockAtPos,
+  insertFrontMatterBlock,
+  handleTripleDashEnter,
 } from "./commands/editing";
 import { markdownToDoc, docToMarkdown, blockSpans } from "./serializer/markdown";
 import { extractHeadings, type HeadingItem } from "./outline";
@@ -49,7 +72,10 @@ import {
   exitTerminalBlock,
 } from "./table/commands";
 import { createTableToolbarPlugin } from "./table/table-toolbar";
-import { createTablePastePlugin } from "./plugins/paste-table";
+import {
+  createTablePastePlugin,
+  type SmartTableConversionInfo,
+} from "./plugins/paste-table";
 import { createMarkdownPastePlugin } from "./plugins/paste-markdown";
 
 export interface EditorOptions {
@@ -63,7 +89,11 @@ export interface EditorOptions {
   isSmartPunctuationEnabled?: () => boolean;
   getIndentSize?: () => number;
   onSelectionChange?: (cursorPos: number) => void;
+  onStateChange?: (state: EditorState) => void;
   getDocumentPath?: () => string | null;
+  allowMwCanvas?: () => boolean;
+  keepEmptyDocumentInk?: () => boolean;
+  onInsertMwCanvas?: () => void;
   isDesktop?: () => boolean;
   /**
    * 图片落盘：返回写进 Markdown 的 src（通常是 `attachments/x.png`）。
@@ -81,13 +111,29 @@ export interface EditorOptions {
   isDarkTheme?: () => boolean;
   /** 打开 UML 图形编辑器（P2 接入） */
   openUmlEditor?: (path: string) => void;
+  /** 可视化插入回调（供右键菜单与块旁 `+` 菜单复用应用层对话框） */
+  openTableInsertDialog?: (blockPos?: number) => void;
+  openImagePicker?: (blockPos?: number) => void;
+  openUmlCreator?: (blockPos?: number) => void;
+  /** 选中文本悬浮气泡栏触发的 AI 动作 */
+  onAiSelectionAction?: (action: SelectionBubbleAiAction, selectedText: string) => void;
+  /** 双向链接补全 / 悬停预览可检索的笔记集合 */
+  getLinkableNotes?: () => NoteLinkCandidate[];
+  /** 点击内部笔记链接（相对 .md 或 wikilink://）时打开目标笔记 */
+  onOpenNoteLink?: (href: string) => void;
+  /** 从剪贴板粘贴 HTML/Excel 表格自动转为 Markdown 表格时的回调（支持一键还原纯文本） */
+  onSmartTableConverted?: (info: SmartTableConversionInfo) => void;
+  /** UML 图元锚点漂移检查 */
+  onCheckUmlDrift?: (doc: UMLDocument, rawPath: string) => void;
 }
 
 export class MarkWeaveEditor {
   private view: EditorView;
   private options: EditorOptions;
+  private readonly canvasViews = new Set<MwCanvasView>();
+  private keepViewport = false;
 
-  private createState(doc: PMNode): EditorState {
+  private createState(doc: PMNode, cursor?: number): EditorState {
     const safeDoc = ensureTrailingParagraphNode(doc);
     const customKeymap = keymap({
       "Mod-z": undo,
@@ -105,8 +151,8 @@ export class MarkWeaveEditor {
       "Mod-0": setBlockType(schema.nodes.paragraph),
       "Mod-q": wrapIn(schema.nodes.blockquote),
       // 代码块/公式块内的回车始终在块内换行（与 Typora 一致）；
-      // 退出块使用方向键或鼠标点击，避免末行回车时意外跳出
-      Enter: splitListItem(schema.nodes.list_item),
+      // 首行 `---` + Enter 直接创建 Front Matter，非首行转为水平分割线
+      Enter: chainCommands(handleTripleDashEnter, splitListItem(schema.nodes.list_item)),
       ArrowDown: exitTerminalBlock("down"),
       ArrowRight: exitTerminalBlock("right"),
       "Mod-[": liftListItem(schema.nodes.list_item),
@@ -132,10 +178,25 @@ export class MarkWeaveEditor {
 
     return EditorState.create({
       doc: safeDoc,
+      selection: cursor === undefined ? undefined : Selection.near(safeDoc.resolve(cursor)),
       plugins: [
         history(),
-        // Emoji 补全必须先于基础 keymap，否则 Enter/Escape 会被默认命令先消费
+        createDocumentInkPlugin(),
+        // Emoji 补全与 `/` 斜杠菜单必须先于基础 keymap，否则 Enter/Escape/上下键会被默认命令先消费
         createEmojiAutocompletePlugin(),
+        createSlashMenuPlugin({
+          onExecute: (action, blockPos) => this.executeInsertAction(action, blockPos),
+          allowMwCanvas: this.canInsertMwCanvas(),
+        }),
+        createWikilinkPlugin({
+          getNotes: () => this.options.getLinkableNotes?.() ?? [],
+          getCurrentDocPath: () => this.options.getDocumentPath?.() ?? null,
+          onOpenNoteLink: (href) => this.options.onOpenNoteLink?.(href),
+        }),
+        createSelectionBubblePlugin({
+          onAiAction: (action, selectedText) =>
+            this.options.onAiSelectionAction?.(action, selectedText),
+        }),
         customKeymap,
         keymap(baseKeymap),
         buildInputRules(schema),
@@ -144,9 +205,12 @@ export class MarkWeaveEditor {
         tableEditing(),
         createTrailingParagraphPlugin(),
         createTableToolbarPlugin(),
-        createTablePastePlugin(),
+        createTablePastePlugin({
+          onSmartTableConverted: (info) => this.options.onSmartTableConverted?.(info),
+        }),
         createMarkdownPastePlugin(),
         createFootnoteHoverPlugin(),
+        createFootnoteSyncPlugin(),
         createSearchPlugin(),
         createImagePlugin({
           // 注意：这里写进 Markdown 的必须是相对路径或 data URL，
@@ -165,9 +229,13 @@ export class MarkWeaveEditor {
           getRootUrl: () => null,
           isDesktop: () => this.options.isDesktop?.() ?? false,
         }),
-        createBlockDragPlugin(),
+        createBlockDragPlugin({
+          onRequestInsertMenu: (blockPos, anchorRect) =>
+            this.showBlockInsertMenu(blockPos, anchorRect),
+        }),
         createTypewriterPlugin({
           isEnabled: () => this.options.isTypewriterEnabled?.() ?? false,
+          canRecenter: () => !this.keepViewport,
         }),
       ],
     });
@@ -177,19 +245,27 @@ export class MarkWeaveEditor {
     this.options = options;
 
     const initialDoc = options.initialMarkdown
-      ? markdownToDoc(options.initialMarkdown, schema)
+      ? markdownToDoc(options.initialMarkdown, schema, { allowMwCanvas: options.allowMwCanvas?.() })
       : schema.node("doc", null, [schema.node("paragraph", null, [])]);
 
     const state = this.createState(initialDoc);
 
     this.view = new EditorView(options.mountEl, {
       state,
+      handleScrollToSelection: () => this.keepViewport,
       nodeViews: {
         code_block: (node, view, getPos) => new CodeBlockView(node, view, getPos),
         math_block: (node, view, getPos) => new MathBlockView(node, view, getPos),
+        mw_canvas: (node, view, getPos) => {
+          const canvas = new MwCanvasView(node, view, getPos, () => this.canvasViews.delete(canvas));
+          this.canvasViews.add(canvas);
+          return canvas;
+        },
         task_item: (node, view, getPos) => new TaskItemView(node, view, getPos),
         toc_block: (node, view, getPos) => new TocView(node, view, getPos),
         yaml_frontmatter: (node, view, getPos) => new YamlFrontmatterView(node, view, getPos),
+        footnote_ref: (node, view, getPos) => new FootnoteRefView(node, view, getPos),
+        footnote_definition: (node, view, getPos) => new FootnoteDefView(node, view, getPos),
         image: (node, view, getPos) =>
           new ImageView(node, view, getPos, {
             // 相对路径在编辑器里要能显示出来：解析成 file:// 只影响 DOM，
@@ -211,11 +287,20 @@ export class MarkWeaveEditor {
             readFile: (path) => this.options.readTextFile?.(path) ?? Promise.resolve(null),
             isDarkTheme: () => this.options.isDarkTheme?.() ?? false,
             openUmlEditor: (path) => this.options.openUmlEditor?.(path),
+            onOpenNoteLink: (href) => this.options.onOpenNoteLink?.(href),
+            onCheckUmlDrift: (umlDoc, rawPath) => this.options.onCheckUmlDrift?.(umlDoc, rawPath),
           }),
       },
       dispatchTransaction: (tr) => {
-        const newState = this.view.state.apply(tr);
-        this.view.updateState(newState);
+        const previousState = this.view.state;
+        const newState = previousState.apply(tr);
+        const inkOnly = tr.docChanged && getDocumentInk(previousState.doc) !== getDocumentInk(newState.doc) &&
+          previousState.doc.content.eq(newState.doc.content);
+        const movedBlock = tr.getMeta(blockDragKey) === true;
+        const replaceScroll = tr.getMeta("replaceMarkdown");
+        const preserve = inkOnly || isHistoryTransaction(tr) || movedBlock;
+        this.updateViewState(newState, replaceScroll ?? (preserve ? "preserve" : "default"));
+        if (movedBlock) this.focus();
 
         if (tr.docChanged) {
           // 序列化是这条链路上最贵的一步，每次输入只做一次并复用
@@ -224,11 +309,12 @@ export class MarkWeaveEditor {
 
           // 统计与大纲对实时性要求不高，合并到空闲时统一刷新。
           // 大文档下逐键重算会明显拖慢输入。
-          this.scheduleDerivedRefresh(md);
+          if (!inkOnly) this.scheduleDerivedRefresh(md);
         }
-        if (tr.docChanged || tr.selectionSet) {
+        if (!inkOnly && (tr.docChanged || tr.selectionSet)) {
           this.options.onSelectionChange?.(this.view.state.selection.from);
         }
+        this.options.onStateChange?.(this.view.state);
       },
     });
 
@@ -242,7 +328,31 @@ export class MarkWeaveEditor {
   }
 
   public getMarkdown(): string {
-    return docToMarkdown(this.view.state.doc);
+    return docToMarkdown(this.view.state.doc, { keepEmptyDocumentInk: this.options.keepEmptyDocumentInk?.() });
+  }
+
+  public getState(): EditorState {
+    return this.view.state;
+  }
+
+  public attachDocumentInk(scroller: HTMLElement, button: HTMLButtonElement, toolbar: HTMLElement): DocumentInkOverlay {
+    return new DocumentInkOverlay(this.view, scroller, button, toolbar, () => this.options.onInsertMwCanvas?.());
+  }
+
+  public runCommand(command: import("prosemirror-state").Command): boolean {
+    const applied = command(this.view.state, this.view.dispatch, this.view);
+    this.view.focus();
+    return applied;
+  }
+
+  public applyHistory(isRedo: boolean): void {
+    if (!this.view.editable) return;
+    const command = isRedo ? redo : undo;
+    if (command(this.view.state, this.view.dispatch) && !this.view.hasFocus()) this.focus();
+  }
+
+  public refreshFileResources(): void {
+    this.view.updateState(this.view.state);
   }
 
   /** 只读文档快照，供导出/复制等多格式序列化使用 */
@@ -287,7 +397,7 @@ export class MarkWeaveEditor {
 
   /** 滚动容器当前滚动位置与可视高度（用于两视图位置同步） */
   public getScrollMetrics(): { top: number; height: number; scrollHeight: number } {
-    const scroller = this.view.dom.closest(".ty-editor-scroller") as HTMLElement | null;
+    const scroller = this.editorScroller();
     if (!scroller) return { top: 0, height: 0, scrollHeight: 0 };
     return {
       top: scroller.scrollTop,
@@ -306,7 +416,7 @@ export class MarkWeaveEditor {
     for (let i = 0; i < clamped; i++) offset += doc.child(i).nodeSize;
 
     const dom = this.view.nodeDOM(offset);
-    const scroller = this.view.dom.closest(".ty-editor-scroller") as HTMLElement | null;
+    const scroller = this.editorScroller();
     if (!(dom instanceof HTMLElement) || !scroller) return;
 
     const domRect = dom.getBoundingClientRect();
@@ -330,28 +440,34 @@ export class MarkWeaveEditor {
     for (let i = 0; i < clamped; i++) offset += doc.child(i).nodeSize;
 
     const dom = this.view.nodeDOM(offset);
-    const scroller = this.view.dom.closest(".ty-editor-scroller") as HTMLElement | null;
+    const scroller = this.editorScroller();
     if (!(dom instanceof HTMLElement) || !scroller) return;
 
     const domRect = dom.getBoundingClientRect();
     const scrollerRect = scroller.getBoundingClientRect();
     const relativeTop = domRect.top - scrollerRect.top + scroller.scrollTop;
-    this.setScrollTopInstant(scroller, Math.max(0, relativeTop));
+    scroller.scrollTop = Math.max(0, relativeTop);
   }
 
-  /**
-   * 瞬时设置滚动位置。
-   *
-   * 滚动容器带 `scroll-behavior: smooth`，直接赋值 scrollTop 会变成动画——
-   * 视图切换时用户会看到页面"飘"过去，而且中途读到的位置也不对。
-   */
-  private setScrollTopInstant(scroller: HTMLElement, top: number): void {
-    const previous = scroller.style.scrollBehavior;
-    scroller.style.scrollBehavior = "auto";
-    scroller.scrollTop = top;
-    // 读一次属性强制回流，确保新位置已生效再恢复样式
-    void scroller.scrollTop;
-    scroller.style.scrollBehavior = previous;
+  private editorScroller(): HTMLElement | null {
+    return this.view.dom.closest<HTMLElement>(".ty-editor-scroller");
+  }
+
+  private updateViewState(state: EditorState, scroll: "default" | "preserve" | "reset"): void {
+    const scroller = scroll === "default" ? null : this.editorScroller();
+    const top = scroll === "reset" ? 0 : scroller?.scrollTop;
+    const left = scroll === "reset" ? 0 : scroller?.scrollLeft;
+    const previous = this.keepViewport;
+    this.keepViewport = scroll !== "default";
+    try {
+      this.view.updateState(state);
+    } finally {
+      this.keepViewport = previous;
+      if (scroller && top !== undefined && left !== undefined) {
+        if (scroller.scrollTop !== top) scroller.scrollTop = top;
+        if (scroller.scrollLeft !== left) scroller.scrollLeft = left;
+      }
+    }
   }
 
   /**
@@ -367,7 +483,7 @@ export class MarkWeaveEditor {
     const doc = this.view.state.doc;
     if (doc.childCount === 0) return null;
 
-    const scroller = this.view.dom.closest(".ty-editor-scroller") as HTMLElement | null;
+    const scroller = this.editorScroller();
     if (!scroller) return null;
 
     const scrollerRect = scroller.getBoundingClientRect();
@@ -430,23 +546,31 @@ export class MarkWeaveEditor {
     return this.view.state.doc.textBetween(from, to, "\n");
   }
 
-  public setMarkdown(markdownText: string, options?: { resetHistory?: boolean }) {
-    const newDoc = markdownToDoc(markdownText, schema);
+  public setMarkdown(markdownText: string, options?: { resetHistory?: boolean; resetScroll?: boolean }) {
+    const newDoc = ensureTrailingParagraphNode(markdownToDoc(markdownText, schema, {
+      allowMwCanvas: this.options.allowMwCanvas?.(),
+    }));
+    const { doc, selection } = this.view.state;
+    const oldSize = doc.content.size;
+    const ratio = oldSize > 0 ? selection.head / oldSize : 0;
+    const cursor = Math.round(ratio * newDoc.content.size);
     if (options?.resetHistory) {
-      const newState = this.createState(newDoc);
-      this.view.updateState(newState);
+      const newState = this.createState(newDoc, options.resetScroll ? undefined : cursor);
+      this.updateViewState(newState, options.resetScroll ? "reset" : "preserve");
       this.options.onOutlineChange?.(this.getHeadings());
       this.updateStats();
-    } else {
-      // 尽量保留原光标位置：按文档比例映射，避免切视图后跳回开头
-      const oldSize = this.view.state.doc.content.size;
-      const oldPos = this.view.state.selection.from;
-      const ratio = oldSize > 0 ? oldPos / oldSize : 0;
-
-      let tr = this.view.state.tr.replaceWith(0, oldSize, newDoc.content);
-      const target = Math.max(1, Math.min(Math.round(ratio * tr.doc.content.size), tr.doc.content.size));
-      tr = tr.setSelection(TextSelection.near(tr.doc.resolve(target), 1));
-      this.view.dispatch(tr);
+      this.options.onStateChange?.(this.view.state);
+    } else if (!doc.eq(newDoc)) {
+      const tr = this.view.state.tr;
+      if (!doc.content.eq(newDoc.content)) {
+        tr.replaceWith(0, oldSize, newDoc.content);
+        tr.setSelection(Selection.near(tr.doc.resolve(cursor)));
+      }
+      tr.setDocAttribute("mwInk", getDocumentInk(newDoc));
+      this.view.dispatch(tr.setMeta("replaceMarkdown", options?.resetScroll ? "reset" : "preserve"));
+    } else if (options?.resetScroll) {
+      const scroller = this.editorScroller();
+      if (scroller) scroller.scrollTop = 0;
     }
   }
 
@@ -486,10 +610,6 @@ export class MarkWeaveEditor {
         targetEl = (domPos.node.nodeType === Node.TEXT_NODE ? domPos.node.parentElement : domPos.node) as HTMLElement;
       }
 
-      if (targetEl && targetEl.scrollIntoView) {
-        targetEl.scrollIntoView({ behavior: "smooth", block: "start" });
-      }
-
       const doc = this.view.state.doc;
       const targetPos = Math.min(pos + 1, doc.content.size);
       const tr = this.view.state.tr.setSelection(TextSelection.create(doc, targetPos));
@@ -497,7 +617,8 @@ export class MarkWeaveEditor {
     } catch (err) {
       console.warn("Failed to scroll to heading:", err);
     }
-    this.view.focus();
+    this.focus();
+    targetEl?.scrollIntoView?.({ behavior: "smooth", block: "start" });
   }
 
   /**
@@ -505,7 +626,10 @@ export class MarkWeaveEditor {
    * `markdown` 可由调用方传入已序列化的结果，避免重复遍历整篇文档。
    */
   private updateStats(markdown?: string) {
-    const stats = computeStats(markdown ?? this.getMarkdown());
+    const doc = this.view.state.doc;
+    const hasInkMetadata = getDocumentInk(doc) || this.options.keepEmptyDocumentInk?.();
+    const body = hasInkMetadata ? docToMarkdown(doc, { includeDocumentInk: false }) : markdown ?? this.getMarkdown();
+    const stats = computeStats(body);
     this.options.onWordCountChange?.(stats);
   }
 
@@ -525,7 +649,7 @@ export class MarkWeaveEditor {
   public insertTable(rows: number, cols: number) {
     const cmd = insertTable(rows, cols);
     cmd(this.view.state, this.view.dispatch);
-    this.view.focus();
+    this.focus();
   }
 
   /**
@@ -537,13 +661,24 @@ export class MarkWeaveEditor {
    */
   private runInsertBlock(node: PMNode): void {
     if (insertBlockAfterCurrent(node)(this.view.state, this.view.dispatch)) {
-      this.view.focus();
+      this.focus();
     }
   }
 
   /** 插入一个代码块（语言留空，由块上的语言下拉选择） */
   public insertCodeBlock(language = ""): void {
     this.runInsertBlock(schema.nodes.code_block.create({ params: language }));
+  }
+
+  /** 插入带预设或 AI 生成源码的 Mermaid 图表块 */
+  public insertMermaidBlock(code: string): void {
+    const trimmed = code.trim();
+    this.runInsertBlock(
+      schema.nodes.code_block.create(
+        { params: "mermaid" },
+        trimmed ? schema.text(trimmed) : undefined
+      )
+    );
   }
 
   /** 插入一个空的公式块 */
@@ -555,7 +690,143 @@ export class MarkWeaveEditor {
   public insertImage(src: string, alt = "", title: string | null = null): void {
     const node = schema.nodes.image.create({ src, alt, title });
     this.view.dispatch(this.view.state.tr.replaceSelectionWith(node).scrollIntoView());
-    this.view.focus();
+    this.focus();
+  }
+
+  /** 打开表格插入对话框前若来自块旁 `+` 菜单，先落定光标到目标块（空段原地，否则后插空段） */
+  public prepareInsertAtBlock(blockPos?: number): void {
+    if (typeof blockPos !== "number") return;
+    const doc = this.view.state.doc;
+    const clamped = Math.max(0, Math.min(blockPos, doc.content.size));
+    const node = doc.nodeAt(clamped);
+    if (!node) return;
+    if (node.type.name === "paragraph" && node.content.size === 0) {
+      const tr = this.view.state.tr.setSelection(TextSelection.create(doc, clamped + 1));
+      this.view.dispatch(tr);
+      return;
+    }
+    const empty = schema.nodes.paragraph.createAndFill();
+    if (!empty) return;
+    const insertPos = clamped + node.nodeSize;
+    const tr = this.view.state.tr.insert(insertPos, empty);
+    tr.setSelection(TextSelection.create(tr.doc, insertPos + 1));
+    this.view.dispatch(tr);
+  }
+
+  public canInsertMwCanvas(): boolean {
+    return Boolean(this.options.onInsertMwCanvas);
+  }
+
+  public commitMwCanvasText(): boolean {
+    const views = Array.from(this.canvasViews);
+    if (views.some((canvas) => canvas.isComposingText)) return false;
+    for (const canvas of views) canvas.commitPendingText();
+    return true;
+  }
+
+  /** 执行统一的块级插入动作（菜单 / 右键 / 块旁 `+` 按钮 / `/` 面板通用） */
+  public executeInsertAction(action: InsertActionId, blockPos?: number): void {
+    const placeNode = (node: PMNode) => {
+      if (typeof blockPos === "number") {
+        insertBlockAtPos(node, blockPos)(this.view.state, this.view.dispatch);
+      } else {
+        insertBlockAtPos(node)(this.view.state, this.view.dispatch);
+      }
+      this.focus();
+    };
+
+    const makeParagraph = (text = "") =>
+      schema.nodes.paragraph.create(null, text ? [schema.text(text)] : []);
+
+    switch (action) {
+      case "heading_1":
+        placeNode(schema.nodes.heading.create({ level: 1 }));
+        break;
+      case "heading_2":
+        placeNode(schema.nodes.heading.create({ level: 2 }));
+        break;
+      case "heading_3":
+        placeNode(schema.nodes.heading.create({ level: 3 }));
+        break;
+      case "table":
+        if (this.options.openTableInsertDialog) {
+          this.options.openTableInsertDialog(blockPos);
+        } else {
+          this.insertTable(4, 3);
+        }
+        break;
+      case "code_block":
+        placeNode(schema.nodes.code_block.create({ params: "" }));
+        break;
+      case "math_block":
+        placeNode(schema.nodes.math_block.create({ formula: "" }));
+        break;
+      case "mermaid":
+        placeNode(
+          schema.nodes.code_block.create(
+            { params: "mermaid" },
+            schema.text(DEFAULT_MERMAID_TEMPLATE)
+          )
+        );
+        break;
+      case "uml":
+        if (this.options.openUmlCreator) {
+          this.options.openUmlCreator(blockPos);
+        }
+        break;
+      case "mw_canvas": {
+        if (!this.canInsertMwCanvas()) break;
+        const node = schema.nodes.mw_canvas.create({
+          scene: { version: 1, id: crypto.randomUUID(), objects: [] },
+        });
+        const inserted = insertBlockAtPos(node, blockPos)(this.view.state, (tr) => {
+          this.options.onInsertMwCanvas?.();
+          this.view.dispatch(closeHistory(tr));
+        });
+        if (inserted) this.focus();
+        break;
+      }
+      case "image":
+        if (this.options.openImagePicker) {
+          this.options.openImagePicker(blockPos);
+        }
+        break;
+      case "task_list": {
+        const item = schema.nodes.task_item.create({ checked: false }, [makeParagraph()]);
+        placeNode(schema.nodes.task_list.create(null, [item]));
+        break;
+      }
+      case "bullet_list": {
+        const item = schema.nodes.list_item.create(null, [makeParagraph()]);
+        placeNode(schema.nodes.bullet_list.create(null, [item]));
+        break;
+      }
+      case "ordered_list": {
+        const item = schema.nodes.list_item.create({ }, [makeParagraph()]);
+        placeNode(schema.nodes.ordered_list.create({ order: 1 }, [item]));
+        break;
+      }
+      case "blockquote":
+        placeNode(schema.nodes.blockquote.create(null, [makeParagraph()]));
+        break;
+      case "horizontal_rule":
+        placeNode(schema.nodes.horizontal_rule.create());
+        break;
+      case "front_matter":
+        insertFrontMatterBlock(this.view.state, this.view.dispatch);
+        this.focus();
+        break;
+    }
+  }
+
+  /** 在块旁 `+` 按钮下方弹出块级插入菜单 */
+  public showBlockInsertMenu(blockPos: number, anchorRect: DOMRect): void {
+    const items: MenuItem[] = INSERT_CATALOG.filter((entry) => entry.id !== "mw_canvas" || this.canInsertMwCanvas()).map((entry) => ({
+      label: `${entry.icon}  ${entry.label}`,
+      shortcut: entry.shortcut,
+      onClick: () => this.executeInsertAction(entry.id, blockPos),
+    }));
+    openMenuAt(anchorRect, items, undefined, "start");
   }
 
   /**
@@ -575,11 +846,14 @@ export class MarkWeaveEditor {
   public focusStart() {
     const tr = this.view.state.tr.setSelection(Selection.atStart(this.view.state.doc));
     this.view.dispatch(tr);
-    this.view.focus();
+    this.focus();
   }
 
   public focus() {
+    const scroller = this.editorScroller();
+    const top = scroller?.scrollTop;
     this.view.focus();
+    if (scroller && top !== undefined && scroller.scrollTop !== top) scroller.scrollTop = top;
   }
 
   /** 让编辑器失焦：语法符号随之折叠为解析后的纯净排版 */

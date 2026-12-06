@@ -1,6 +1,9 @@
 export interface SaveFilePayload {
   path?: string;
+  format?: "mw";
   content: string;
+  inkBackup?: { markdown: string; annotated: string };
+  sourceDocumentPath?: string;
   suggestedName?: string;
   defaultDirectory?: string;
   uniqueSuggestedName?: boolean;
@@ -39,6 +42,21 @@ export interface CustomThemePayload {
   path: string;
 }
 
+interface MineruImportOutput {
+  targetPath: string;
+  askEachTime: boolean;
+}
+
+interface MineruParseResult {
+  ok: boolean;
+  path?: string;
+  canceled?: boolean;
+  missingImages?: number;
+  error?: string;
+  kind?: string;
+  retryable?: boolean;
+}
+
 export interface MarkWeaveDesktopAPI {
   isDesktop?: boolean;
   startModelRequest?: (request: { id: string; url: string; key: string; body?: string }) => Promise<{
@@ -52,7 +70,7 @@ export interface MarkWeaveDesktopAPI {
   cancelEmbeddingModel?: (id: string) => Promise<void>;
   removeEmbeddingModel?: (id: string) => Promise<void>;
   writeModelKey?: (credential: { endpoint: string; key: string; kind?: "embedding" }) => Promise<void>;
-  openFile: () => Promise<OpenFileResult | null>;
+  openFile: (options?: { pdfOnly?: boolean }) => Promise<OpenFileResult | null>;
   /**
    * 取拖入文件的磁盘路径。
    *
@@ -62,6 +80,7 @@ export interface MarkWeaveDesktopAPI {
   getPathForFile?: (file: File) => string | null;
   saveFile: (payload: SaveFilePayload) => Promise<SaveFileResult | null>;
   readFile?: (filePath: string, maxBytes?: number) => Promise<OpenFileResult | null>;
+  readInkCompanion?: (filePath: string) => Promise<string | null>;
   /** 把本地图片读成 data URL（二进制安全，供 HTML 导出内联） */
   readImage?: (filePath: string) => Promise<{ dataUrl: string } | null>;
   /** 把图片写入系统剪贴板（dataUrl 或磁盘路径二选一） */
@@ -75,7 +94,7 @@ export interface MarkWeaveDesktopAPI {
     path?: string;
     suggestedName?: string;
   }) => Promise<{ ok: boolean; path?: string; error?: string; canceled?: boolean } | null>;
-  writeFile?: (payload: { path: string; content: string }) => Promise<{ path: string } | null>;
+  writeFile?: (payload: { path: string; content: string }) => Promise<{ path: string | null; error?: string } | null>;
   /** 把 data URL 图片写入文档旁附件目录，返回绝对路径 */
   saveImage?: (payload: {
     directory: string;
@@ -103,6 +122,8 @@ export interface MarkWeaveDesktopAPI {
   revealInFolder?: (filePath: string) => Promise<boolean>;
   openFolder?: () => Promise<WorkspaceFolder | null>;
   listFolder?: (rootDir: string) => Promise<WorkspaceFolder | null>;
+  getLaunchTarget?: () => Promise<{ type: "folder" | "file"; path: string } | null>;
+  onOpenFolder?: (callback: (dirPath: string) => void) => () => void;
   watchWorkspace?: (rootDir: string | null) => Promise<boolean>;
   onWorkspaceChanged?: (callback: (event: {
     root: string;
@@ -148,8 +169,10 @@ export interface MarkWeaveDesktopAPI {
   mineruParseLocal?: (payload: {
     pdfPath: string;
     command?: string;
+    version?: string;
     timeoutMs?: number;
-  }) => Promise<{ ok: boolean; markdown?: string; error?: string; command?: string; source?: string }>;
+    output: MineruImportOutput;
+  }) => Promise<MineruParseResult>;
   mineruParseCloud?: (payload: {
     pdfPath: string;
     enableOcr?: boolean;
@@ -157,15 +180,8 @@ export interface MarkWeaveDesktopAPI {
     language?: "ch" | "en";
     pollIntervalMs?: number;
     timeoutMs?: number;
-  }) => Promise<{
-    ok: boolean;
-    markdown?: string;
-    zipUrl?: string;
-    error?: string;
-    kind?: string;
-    code?: string;
-    retryable?: boolean;
-  }>;
+    output: MineruImportOutput;
+  }) => Promise<MineruParseResult>;
   convertWithPandoc?: (payload: {
     markdown: string;
     format: string;

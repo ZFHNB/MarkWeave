@@ -56,6 +56,7 @@ export class SidebarSearch {
   private readonly input: HTMLInputElement;
   private readonly mode: HTMLButtonElement;
   private readonly modeIcon: SVGSVGElement;
+  private readonly modeText: HTMLElement | null;
   private readonly clearButton: HTMLButtonElement;
   private readonly shortcut: HTMLElement;
   private readonly resultsPanel: HTMLElement;
@@ -76,6 +77,7 @@ export class SidebarSearch {
     this.input = container.querySelector<HTMLInputElement>("#sidebar-search-input")!;
     this.mode = container.querySelector<HTMLButtonElement>("#sidebar-search-mode")!;
     this.modeIcon = this.mode.querySelector("svg")!;
+    this.modeText = this.mode.querySelector<HTMLElement>(".ty-search-mode-label");
     this.clearButton = container.querySelector<HTMLButtonElement>("#sidebar-search-clear")!;
     this.shortcut = container.querySelector<HTMLElement>(".ty-search-shortcut")!;
     this.resultsPanel = container.querySelector<HTMLElement>("#sidebar-search-results")!;
@@ -150,8 +152,12 @@ export class SidebarSearch {
   private renderMode(): void {
     const hybrid = this.modeName === "hybrid";
     this.modeIcon.innerHTML = MATCH_ICONS[this.modeName];
+    if (this.modeText) {
+      this.modeText.textContent = hybrid ? "混合" : "关键词";
+    }
     this.mode.setAttribute("aria-pressed", String(hybrid));
-    this.mode.title = hybrid ? "混合搜索（关键词和语义），点击切换" : "关键词搜索，点击切换为混合搜索";
+    this.mode.setAttribute("aria-label", hybrid ? "混合搜索（关键词和语义）" : "关键词搜索");
+    this.mode.title = hybrid ? "当前：混合搜索（关键词 + 本地语义），点击切回纯关键词" : "当前：关键词精确匹配，点击切换为混合搜索";
   }
 
   private refresh(keepResults = false): void {

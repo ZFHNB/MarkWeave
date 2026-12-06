@@ -1,4 +1,6 @@
 import { Plugin, PluginKey } from "prosemirror-state";
+import { closeHistory } from "prosemirror-history";
+import { StepMap } from "prosemirror-transform";
 import type { EditorView } from "prosemirror-view";
 import type { Node as PMNode } from "prosemirror-model";
 
@@ -8,7 +10,7 @@ export const blockDragKey = new PluginKey("blockDrag");
  * 块拖动排序（对标 Typora 的块级拖拽手柄）。
  *
  * 交互：
- * - 鼠标悬浮在任意顶层块上时，块左侧淡入一个六点手柄
+ * - 鼠标悬浮在顶层块或列表项上时，对应左侧淡入一个六点手柄
  * - 指针可平滑地移向左侧手柄（中间有一段"感应区"），不会因离开文字区域而消失
  * - 按住手柄拖动，光标变为抓取手型，插入位置显示主色横线
  * - 松手后把整块移动到该位置
@@ -18,18 +20,38 @@ export const blockDragKey = new PluginKey("blockDrag");
  */
 
 interface DragState {
-  fromPos: number;
-  size: number;
+  source: BlockAt;
   startY: number;
   active: boolean;
-  dropPos: number | null;
+  target: DropTarget | null;
+  x: number;
+  y: number;
 }
 
-/** 顶层块在给定文档位置上的边界信息 */
 interface BlockAt {
   pos: number;
   node: PMNode;
   end: number;
+  list?: BlockAt;
+}
+
+interface BlockGeometry {
+  block: BlockAt;
+  rect: DOMRect;
+}
+
+interface DropGap {
+  pos: number;
+  list: BlockAt | null;
+  top: number;
+  left: number;
+  right: number;
+}
+
+interface DropTarget {
+  gap: DropGap;
+  node: PMNode;
+  sourceOffset: number;
 }
 
 /** 手柄与块左边缘的距离 */
@@ -43,96 +65,137 @@ function blockAt(doc: PMNode, pos: number): BlockAt | null {
   if (doc.childCount === 0) return null;
   const $pos = doc.resolve(Math.max(0, Math.min(pos, doc.content.size)));
   const index = Math.min($pos.index(0), doc.childCount - 1);
-  let offset = 0;
-  for (let i = 0; i < index; i++) offset += doc.child(i).nodeSize;
+  const offset = $pos.posAtIndex(index, 0);
   const node = doc.child(index);
   return { pos: offset, node, end: offset + node.nodeSize };
 }
 
-/**
- * 根据视口纵坐标算出"插入到哪个间隙"。
- * 返回该间隙对应的文档位置（目标块之前的位置）。
- */
+function rectOf(view: EditorView, pos: number): DOMRect | null {
+  const dom = view.nodeDOM(pos);
+  if (!(dom instanceof HTMLElement)) return null;
+  const rect = dom.getBoundingClientRect();
+  return rect.height || rect.width ? rect : null;
+}
+
+function isList(node: PMNode): boolean {
+  return ["ordered_list", "bullet_list", "task_list"].includes(node.type.name);
+}
+
+function itemAtY(view: EditorView, list: BlockAt, y: number): BlockGeometry | null {
+  let hit: BlockGeometry | null = null;
+  list.node.forEach((node, offset) => {
+    if (hit) return;
+    const pos = list.pos + 1 + offset;
+    const rect = rectOf(view, pos);
+    if (rect && y >= rect.top && y <= rect.bottom) {
+      hit = { block: { pos, node, end: pos + node.nodeSize, list }, rect };
+    }
+  });
+  return hit;
+}
+
+function listAtPoint(view: EditorView, list: BlockAt, x: number, y: number): BlockAt | null {
+  if (!isList(list.node)) return null;
+  const rect = rectOf(view, list.pos);
+  if (!rect || y < rect.top - 4 || y > rect.bottom + 4 || x > rect.right + 4) return null;
+  const firstItem = rectOf(view, list.pos + 1);
+  // 包含列表项手柄所在的左侧区域，同时给整张列表的手柄留出外侧空间。
+  if (!firstItem || x < firstItem.left - HANDLE_OFFSET - 8) return null;
+  const item = itemAtY(view, list, y);
+  let nested: BlockAt | null = null;
+  item?.block.node.forEach((node, offset) => {
+    if (nested || !isList(node)) return;
+    const pos = item.block.pos + 1 + offset;
+    nested = listAtPoint(view, { pos, node, end: pos + node.nodeSize }, x, y);
+  });
+  return nested ?? list;
+}
+
+function siblingGap(view: EditorView, list: BlockAt | null, y: number): DropGap | null {
+  const parent = list?.node ?? view.state.doc;
+  let pos = list ? list.pos + 1 : 0;
+  let before: DOMRect | null = null;
+  let after: DOMRect | null = null;
+  for (let index = 0; index < parent.childCount; index++) {
+    const rect = rectOf(view, pos);
+    if (rect && y <= rect.top + rect.height / 2) {
+      after = rect;
+      break;
+    }
+    if (rect) before = rect;
+    pos += parent.child(index).nodeSize;
+  }
+  const edge = after ?? before;
+  if (!edge) return null;
+  const top = before && after ? (before.bottom + after.top) / 2 : after?.top ?? edge.bottom;
+  return { pos, list, top, left: edge.left, right: edge.right };
+}
+
 export function computeDropPos(view: EditorView, clientY: number): number | null {
-  const doc = view.state.doc;
-  let result: number | null = null;
-
-  doc.forEach((node, offset) => {
-    const dom = view.nodeDOM(offset);
-    if (!(dom instanceof HTMLElement)) return;
-    const rect = dom.getBoundingClientRect();
-    if (rect.height === 0 && rect.width === 0) return;
-
-    if (clientY < rect.top) return; // 还没到这个块
-    if (clientY <= rect.top + rect.height / 2) {
-      if (result === null) result = offset;
-      return;
-    }
-    result = offset + node.nodeSize;
-  });
-
-  return result;
+  return siblingGap(view, null, clientY)?.pos ?? null;
 }
 
-function clearIndicators(): void {
-  document.querySelectorAll(".md-drop-indicator").forEach((el) => el.remove());
+function findDropTarget(view: EditorView, source: BlockAt, x: number, y: number): DropTarget | null {
+  const viewport = view.dom.closest(".ty-editor-scroller")?.getBoundingClientRect();
+  if (viewport?.width && (x < viewport.left || x > viewport.right)) return null;
+  let list: BlockAt | null = null;
+  view.state.doc.forEach((node, pos) => {
+    if (!list) list = listAtPoint(view, { pos, node, end: pos + node.nodeSize }, x, y);
+  });
+  const gap = siblingGap(view, list, y);
+  const sourceRange = source.list?.node.childCount === 1 ? source.list : source;
+  if (!gap || (gap.pos >= sourceRange.pos && gap.pos <= sourceRange.end)) return null;
+
+  if (gap.list) {
+    const parent = gap.list.node;
+    const index = view.state.doc.resolve(gap.pos).index();
+    if (parent.canReplaceWith(index, index, source.node.type)) {
+      return { gap, node: source.node, sourceOffset: 0 };
+    }
+    // 将单独的段落放进列表时，给它补上该列表对应的项目节点。
+    const type = parent.type.contentMatch.defaultType;
+    if (!source.list && source.node.type.name === "paragraph" && type) {
+      return { gap, node: type.create(null, source.node), sourceOffset: 1 };
+    }
+    return null;
+  }
+
+  if (source.list) {
+    return { gap, node: source.list.node.type.create(source.list.node.attrs, source.node), sourceOffset: 1 };
+  }
+  return { gap, node: source.node, sourceOffset: 0 };
 }
 
-/** 在目标间隙绘制插入指示线（视口坐标，position: fixed） */
-function showIndicator(view: EditorView, pos: number): void {
-  clearIndicators();
+function moveBlock(view: EditorView, source: BlockAt, target: DropTarget): void {
+  const { state, dispatch } = view;
+  const { gap, node, sourceOffset } = target;
+  const sourceRange = source.list?.node.childCount === 1 ? source.list : source;
+  const tr = state.tr.delete(sourceRange.pos, sourceRange.end);
+  const insertAt = tr.mapping.map(gap.pos);
+  tr.insert(insertAt, node);
+  const { selection } = state;
+  if (selection.from >= source.pos && selection.from < source.end && selection.to <= source.end) {
+    const delta = insertAt + sourceOffset - source.pos;
+    tr.setSelection(selection.map(tr.doc, StepMap.offset(delta)));
+  }
+  dispatch(closeHistory(tr).setMeta(blockDragKey, true));
+}
 
-  const doc = view.state.doc;
-  const clamped = Math.max(0, Math.min(pos, doc.content.size));
-
-  // 滚动容器的可见区域：指示线必须落在其中，否则会画到视口外
-  const scroller = view.dom.closest(".ty-editor-scroller") as HTMLElement | null;
-  const scrollerRect = scroller?.getBoundingClientRect();
-  const viewportTop = scrollerRect ? scrollerRect.top : 0;
-  const viewportBottom = scrollerRect ? scrollerRect.bottom : window.innerHeight;
-
-  const beforeBottoms: number[] = [];
-  const afterTops: number[] = [];
-  let left = Number.POSITIVE_INFINITY;
-  let right = 0;
-
-  doc.forEach((node, offset) => {
-    const dom = view.nodeDOM(offset);
-    if (!(dom instanceof HTMLElement)) return;
-    const rect = dom.getBoundingClientRect();
-    if (rect.height === 0 && rect.width === 0) return;
-
-    left = Math.min(left, rect.left);
-    right = Math.max(right, rect.right);
-
-    if (offset + node.nodeSize <= clamped) {
-      beforeBottoms.push(rect.bottom);
-    } else if (offset >= clamped && afterTops.length === 0) {
-      afterTops.push(rect.top);
-    }
-  });
-
-  const candidate = beforeBottoms.length
-    ? beforeBottoms[beforeBottoms.length - 1]
-    : afterTops.length
-    ? afterTops[0]
-    : null;
-  if (candidate === null) return;
-  if (!Number.isFinite(left) || right <= left) return;
-
-  // 夹到滚动容器的可见范围内，保证指示线始终能看见
+function showIndicator(view: EditorView, gap: DropGap, line: HTMLElement): void {
+  const viewport = view.dom.closest(".ty-editor-scroller")?.getBoundingClientRect();
   const margin = 4;
-  const top = Math.max(viewportTop + margin, Math.min(candidate, viewportBottom - margin));
-
-  const line = document.createElement("div");
-  line.className = "md-drop-indicator";
+  const top = Math.max((viewport?.top ?? 0) + margin, Math.min(gap.top, (viewport?.bottom ?? window.innerHeight) - margin));
   line.style.top = `${Math.round(top)}px`;
-  line.style.left = `${Math.round(left)}px`;
-  line.style.width = `${Math.round(right - left)}px`;
-  document.body.appendChild(line);
+  line.style.left = `${Math.round(gap.left)}px`;
+  line.style.width = `${Math.round(gap.right - gap.left)}px`;
+  if (!line.isConnected) document.body.appendChild(line);
 }
 
-export function createBlockDragPlugin(): Plugin {
+export interface BlockDragOptions {
+  onRequestInsertMenu?: (blockPos: number, anchorRect: DOMRect) => void;
+}
+
+export function createBlockDragPlugin(options?: BlockDragOptions): Plugin {
   return new Plugin({
     key: blockDragKey,
     view(editorView: EditorView) {
@@ -140,9 +203,24 @@ export function createBlockDragPlugin(): Plugin {
       handle.className = "md-block-handle";
       handle.setAttribute("contenteditable", "false");
       handle.setAttribute("aria-hidden", "true");
+      handle.title = "拖拽调整段落顺序";
       handle.innerHTML =
         "<span></span><span></span><span></span><span></span><span></span><span></span>";
       document.body.appendChild(handle);
+      const line = document.createElement("div");
+      line.className = "md-drop-indicator";
+      line.setAttribute("aria-hidden", "true");
+
+      const addBtn = options?.onRequestInsertMenu ? document.createElement("button") : null;
+      if (addBtn) {
+        addBtn.type = "button";
+        addBtn.className = "md-block-add";
+        addBtn.setAttribute("contenteditable", "false");
+        addBtn.setAttribute("aria-label", "在下方插入块");
+        addBtn.title = "点击插入标题、表格、代码块、图表或公式";
+        addBtn.textContent = "+";
+        document.body.appendChild(addBtn);
+      }
 
       let hovered: BlockAt | null = null;
       let hoveredRect: DOMRect | null = null;
@@ -150,9 +228,11 @@ export function createBlockDragPlugin(): Plugin {
 
       const hideHandle = () => {
         handle.classList.remove("is-visible");
+        addBtn?.classList.remove("is-visible");
         hovered = null;
         hoveredRect = null;
         delete handle.dataset.blockPos;
+        if (addBtn) delete addBtn.dataset.blockPos;
       };
 
       /** 手柄纵向对齐块的中心，横向贴在块左缘外侧 */
@@ -164,44 +244,56 @@ export function createBlockDragPlugin(): Plugin {
         const handleHeight = Math.min(Math.max(rect.height, 22), 30);
         const centerY = rect.top + rect.height / 2;
         const top = centerY - handleHeight / 2;
+        const handleLeft = Math.round(rect.left - HANDLE_OFFSET);
 
         handle.style.top = `${Math.round(top)}px`;
-        handle.style.left = `${Math.round(rect.left - HANDLE_OFFSET)}px`;
+        handle.style.left = `${handleLeft}px`;
         handle.style.height = `${Math.round(handleHeight)}px`;
         handle.classList.add("is-visible");
         handle.dataset.blockPos = String(block.pos);
+
+        if (addBtn && !block.list) {
+          addBtn.style.top = `${Math.round(centerY - 11)}px`;
+          addBtn.style.left = `${Math.max(6, handleLeft - 22)}px`;
+          addBtn.classList.add("is-visible");
+          addBtn.dataset.blockPos = String(block.pos);
+        } else if (addBtn) {
+          addBtn.classList.remove("is-visible");
+          delete addBtn.dataset.blockPos;
+        }
       };
 
-      /** 读取块当前的视口矩形（总是实时查询，避免用缓存） */
-      const rectOf = (pos: number): DOMRect | null => {
-        const dom = editorView.nodeDOM(pos);
-        if (!(dom instanceof HTMLElement)) return null;
-        const rect = dom.getBoundingClientRect();
-        if (rect.height === 0 && rect.width === 0) return null;
-        return rect;
-      };
-
-      /** 判断指针是否位于手柄（含少量外扩）矩形内 */
+      /** 判断指针是否位于手柄或 `+` 按钮（含少量外扩）矩形内 */
       const isOverHandle = (event: MouseEvent): boolean => {
         if (!handle.classList.contains("is-visible")) return false;
         const r = handle.getBoundingClientRect();
         const pad = 6;
-        return (
+        const overDrag =
           event.clientX >= r.left - pad &&
           event.clientX <= r.right + pad &&
           event.clientY >= r.top - pad &&
-          event.clientY <= r.bottom + pad
-        );
+          event.clientY <= r.bottom + pad;
+        if (overDrag) return true;
+        if (addBtn?.classList.contains("is-visible")) {
+          const ar = addBtn.getBoundingClientRect();
+          return (
+            event.clientX >= ar.left - pad &&
+            event.clientX <= ar.right + pad &&
+            event.clientY >= ar.top - pad &&
+            event.clientY <= ar.bottom + pad
+          );
+        }
+        return false;
       };
 
       /** 指针位于某个块的左侧感应带内时，返回该块 */
-      const blockFromReach = (clientX: number, clientY: number): { block: BlockAt; rect: DOMRect } | null => {
+      const blockFromReach = (clientX: number, clientY: number): BlockGeometry | null => {
         const doc = editorView.state.doc;
-        let found: { block: BlockAt; rect: DOMRect } | null = null;
+        let found: BlockGeometry | null = null;
 
         doc.forEach((node, offset) => {
           if (found) return;
-          const rect = rectOf(offset);
+          const rect = rectOf(editorView, offset);
           if (!rect) return;
 
           const verticallyInside = clientY >= rect.top - 4 && clientY <= rect.bottom + 4;
@@ -227,7 +319,7 @@ export function createBlockDragPlugin(): Plugin {
         realignFrame = requestAnimationFrame(() => {
           realignFrame = 0;
           if (drag || !hovered || hovered.pos !== block.pos) return;
-          const rect = rectOf(block.pos);
+          const rect = rectOf(editorView, block.pos);
           if (rect) positionHandle(block, rect);
         });
       };
@@ -241,24 +333,18 @@ export function createBlockDragPlugin(): Plugin {
           return;
         }
 
-        // 2) 指针在正文上：定位到该块
+        // 正文命中与左侧感应带共用列表项命中规则。
         const hit = editorView.posAtCoords({ left: event.clientX, top: event.clientY });
-        if (hit) {
-          const block = blockAt(editorView.state.doc, hit.pos);
-          if (block) {
-            const rect = rectOf(block.pos);
-            if (rect) {
-              positionHandle(block, rect);
-              scheduleAlign(block);
-              return;
-            }
-          }
-        }
-
-        // 3) 指针在块左侧空白处：用一个较宽的感应带维持手柄
-        const near = blockFromReach(event.clientX, event.clientY);
-        if (near) {
-          positionHandle(near.block, near.rect);
+        const block = hit ? blockAt(editorView.state.doc, hit.pos) : null;
+        const rect = block ? rectOf(editorView, block.pos) : null;
+        const candidate = block && rect && event.clientY >= rect.top - 4 && event.clientY <= rect.bottom + 4
+          ? { block, rect }
+          : blockFromReach(event.clientX, event.clientY);
+        if (candidate) {
+          const list = listAtPoint(editorView, candidate.block, event.clientX, event.clientY);
+          const geometry = (list && itemAtY(editorView, list, event.clientY)) || candidate;
+          positionHandle(geometry.block, geometry.rect);
+          scheduleAlign(geometry.block);
           return;
         }
 
@@ -266,22 +352,27 @@ export function createBlockDragPlugin(): Plugin {
       };
 
       const onHandleMouseDown = (event: MouseEvent) => {
-        const pos = Number(handle.dataset.blockPos);
-        const block = Number.isFinite(pos) ? blockAt(editorView.state.doc, pos) : hovered;
-        if (!block) return;
+        if (event.button !== 0 || !hovered) return;
         event.preventDefault();
         event.stopPropagation();
 
         drag = {
-          fromPos: block.pos,
-          size: block.node.nodeSize,
+          source: hovered,
           startY: event.clientY,
           active: false,
-          dropPos: null,
+          target: null,
+          x: event.clientX,
+          y: event.clientY,
         };
 
         document.body.classList.add("md-block-dragging");
         handle.classList.add("is-dragging");
+      };
+
+      const updateTarget = (state: DragState) => {
+        state.target = findDropTarget(editorView, state.source, state.x, state.y);
+        if (state.target) showIndicator(editorView, state.target.gap, line);
+        else line.remove();
       };
 
       const onDocumentMouseMove = (event: MouseEvent) => {
@@ -289,15 +380,9 @@ export function createBlockDragPlugin(): Plugin {
         if (!drag.active && Math.abs(event.clientY - drag.startY) < DRAG_THRESHOLD) return;
         drag.active = true;
 
-        const pos = computeDropPos(editorView, event.clientY);
-        const selfEnd = drag.fromPos + drag.size;
-        if (pos === null || pos === drag.fromPos || pos === selfEnd) {
-          drag.dropPos = null;
-          clearIndicators();
-          return;
-        }
-        drag.dropPos = pos;
-        showIndicator(editorView, pos);
+        drag.x = event.clientX;
+        drag.y = event.clientY;
+        updateTarget(drag);
       };
 
       const finishDrag = (commit: boolean) => {
@@ -307,37 +392,22 @@ export function createBlockDragPlugin(): Plugin {
 
         document.body.classList.remove("md-block-dragging");
         handle.classList.remove("is-dragging");
-        clearIndicators();
-
-        if (!commit || !state.active || state.dropPos === null) return;
-
-        const { state: editorState, dispatch } = editorView;
-        const doc = editorState.doc;
-        const moving = doc.nodeAt(state.fromPos);
-        if (!moving) return;
-
-        const target = Math.max(0, Math.min(state.dropPos, doc.content.size));
-        const insertAt =
-          target > state.fromPos ? Math.max(state.fromPos, target - state.size) : target;
-
-        const tr = editorState.tr;
-        tr.delete(state.fromPos, state.fromPos + state.size);
-        tr.insert(Math.max(0, Math.min(insertAt, tr.doc.content.size)), moving);
-        dispatch(tr.scrollIntoView());
+        line.remove();
+        if (commit && state.active && state.target) moveBlock(editorView, state.source, state.target);
       };
 
       const onDocumentMouseUp = () => finishDrag(true);
       /** 按当前滚动位置重新对齐手柄（滚动结束后调用最可靠） */
       const realignHandle = () => {
         if (!hovered) return;
-        const rect = rectOf(hovered.pos);
+        const rect = rectOf(editorView, hovered.pos);
         if (rect) positionHandle(hovered, rect);
         else hideHandle();
       };
 
       const onScroll = () => {
         if (drag) {
-          if (drag.dropPos !== null) showIndicator(editorView, drag.dropPos);
+          if (drag.active) updateTarget(drag);
           return;
         }
         // 滚动过程中布局可能尚未稳定，等一帧后再对齐
@@ -345,29 +415,51 @@ export function createBlockDragPlugin(): Plugin {
       };
 
       const onWindowBlur = () => {
-        if (!drag) hideHandle();
+        finishDrag(false);
+        hideHandle();
+      };
+
+      const onAddClick = (event: MouseEvent) => {
+        if (!addBtn?.classList.contains("is-visible") || !options?.onRequestInsertMenu) return;
+        const pos = Number(addBtn.dataset.blockPos);
+        const targetPos = Number.isFinite(pos) ? pos : hovered?.pos;
+        if (typeof targetPos !== "number") return;
+        event.preventDefault();
+        event.stopPropagation();
+        options.onRequestInsertMenu(targetPos, addBtn.getBoundingClientRect());
       };
 
       document.addEventListener("mousemove", onMouseMove);
       document.addEventListener("mousemove", onDocumentMouseMove);
       document.addEventListener("mouseup", onDocumentMouseUp);
       handle.addEventListener("mousedown", onHandleMouseDown);
+      addBtn?.addEventListener("mousedown", (e) => e.preventDefault());
+      addBtn?.addEventListener("click", onAddClick);
       window.addEventListener("scroll", onScroll, true);
       window.addEventListener("resize", onScroll);
       window.addEventListener("blur", onWindowBlur);
 
       return {
+        update(view, prevState) {
+          if (!prevState.doc.eq(view.state.doc)) {
+            finishDrag(false);
+            hideHandle();
+          }
+        },
         destroy() {
+          finishDrag(false);
           document.removeEventListener("mousemove", onMouseMove);
           document.removeEventListener("mousemove", onDocumentMouseMove);
           document.removeEventListener("mouseup", onDocumentMouseUp);
           handle.removeEventListener("mousedown", onHandleMouseDown);
+          addBtn?.removeEventListener("click", onAddClick);
           window.removeEventListener("scroll", onScroll, true);
           window.removeEventListener("resize", onScroll);
           window.removeEventListener("blur", onWindowBlur);
           if (realignFrame) cancelAnimationFrame(realignFrame);
-          clearIndicators();
+          line.remove();
           handle.remove();
+          addBtn?.remove();
         },
       };
     },

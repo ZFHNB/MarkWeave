@@ -14,7 +14,6 @@ export function mountAssistant(button: HTMLButtonElement, options: AssistantOpti
   const host = document.createElement("div");
   host.className = "mw-ai-host";
   host.id = "markweave-ai-sidebar";
-  host.hidden = true;
   options.mount.append(host);
   button.setAttribute("aria-controls", host.id);
   const root = createRoot(host);
@@ -58,9 +57,21 @@ export function mountAssistant(button: HTMLButtonElement, options: AssistantOpti
       return { viewportWidth: next.viewportWidth, aiWidth: Math.min(next.aiWidth, panelMaxWidth("ai", next)) };
     });
   }
+  function setPanelOpen(open: boolean): void {
+    if (!open && host.contains(document.activeElement)) button.focus({ preventScroll: true });
+    host.inert = !open;
+    host.setAttribute("aria-hidden", String(!open));
+    host.classList.toggle("is-open", open);
+    button.setAttribute("aria-expanded", String(open));
+  }
+
   window.addEventListener("resize", resize);
   resize();
+  const initial = useUiStore.getState();
+  host.style.setProperty("--ai-width", `${initial.aiWidth}px`);
+  setPanelOpen(initial.aiOpen);
   useUiStore.subscribe((state, old) => {
+    if (state.aiWidth !== old.aiWidth) host.style.setProperty("--ai-width", `${state.aiWidth}px`);
     if (state.settingsOpen && !old.settingsOpen) {
       if (options.openSettings) {
         options.openSettings();
@@ -68,20 +79,29 @@ export function mountAssistant(button: HTMLButtonElement, options: AssistantOpti
       } else void openModelSettings();
     }
     if (state.aiOpen === old.aiOpen) return;
-    host.hidden = !state.aiOpen;
-    button.setAttribute("aria-expanded", String(state.aiOpen));
+    setPanelOpen(state.aiOpen);
     if (state.aiOpen) {
       syncCurrentNote();
       void reloadLibrary();
     } else {
       request?.abort();
-      button.focus();
     }
   });
   root.render(<AiPanel />);
+  // 首次使用才创建宿主，先提交收起布局，以便第一次展开也能过渡。
+  void host.offsetWidth;
   void useAiStore.getState().refreshProvider();
   return {
     toggle: () => useUiStore.getState().setAiOpen(!useUiStore.getState().aiOpen),
+    ask: (prompt: string) => {
+      const ui = useUiStore.getState();
+      if (!ui.aiOpen) ui.setAiOpen(true);
+      ui.setAiTab("chat");
+      syncCurrentNote();
+      void reloadLibrary();
+      useAiStore.getState().setCiteScope({ mode: "current" });
+      void useAiStore.getState().sendQuestion(prompt);
+    },
     sync: (library = false) => {
       if (!useUiStore.getState().aiOpen) return;
       if (library) void reloadLibrary();

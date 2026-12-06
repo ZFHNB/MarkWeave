@@ -5,6 +5,7 @@ import {
   ChevronRight,
   Copy,
   FilePlus2,
+  GitBranchPlus,
   History,
   Plus,
   Quote,
@@ -29,6 +30,7 @@ import { MarkdownView } from "./MarkdownView";
 
 const historyDate = new Intl.DateTimeFormat("zh-CN", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" });
 
+const LOCAL_SUGGESTIONS = ["总结这篇笔记的内容", "概括全文核心要点", "梳理文档主要结构", "提炼关键亮点与结论"];
 const DEMO_SUGGESTIONS = ["这篇笔记有哪些关键结论？", "有哪些待办和截止日期？", "记录了哪些方法和数据？", "总结这篇笔记的内容"];
 
 function GenerationStatus({ startedAt }: { startedAt: number }) {
@@ -367,12 +369,18 @@ export function ChatTab() {
                 : "点击引用角标可以预览片段并定位原文。"}
             </div>
             <div className="mt-3 flex flex-wrap justify-center gap-1.5">
-              {DEMO_SUGGESTIONS.slice(0, 4).map((suggestion) => (
+              {(providerKind === "demo" ? LOCAL_SUGGESTIONS : DEMO_SUGGESTIONS).slice(0, 4).map((suggestion) => (
                 <button
                   key={suggestion}
                   type="button"
                   className="ui-focus rounded-full border border-[var(--border-default)] bg-[var(--bg-base)] px-2.5 py-1 text-[11px] text-[var(--text-secondary)] transition-colors hover:border-[var(--accent-border)] hover:bg-[var(--accent-subtle)] hover:text-[var(--accent)]"
-                  onClick={() => setInput(suggestion)}
+                  onClick={() => {
+                    if (providerKind === "demo") {
+                      void sendQuestion(suggestion);
+                    } else {
+                      setInput(suggestion);
+                    }
+                  }}
                 >
                   {suggestion}
                 </button>
@@ -462,6 +470,21 @@ export function ChatTab() {
                         onClick={() => void insertToNote(message.content, message.citations)}
                       >
                         <FilePlus2 size={10} /> 插入到笔记
+                      </button>
+                      <button
+                        type="button"
+                        className="ui-focus inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 text-[10.5px] text-[var(--accent)] hover:bg-[var(--accent-subtle)]"
+                        disabled={!message.content.trim()}
+                        title="将该回复内容一键转换为可拖拽 Mermaid 或 UML 图表"
+                        onClick={() =>
+                          window.dispatchEvent(
+                            new CustomEvent("markweave-open-ai-diagram", {
+                              detail: { text: message.content },
+                            })
+                          )
+                        }
+                      >
+                        <GitBranchPlus size={10} /> 生成图表
                       </button>
                       {message.status === "error" || message.status === "stopped" ? (
                         <button
@@ -699,23 +722,61 @@ export function ChatTab() {
             className="max-h-[150px] min-h-[44px] w-full resize-none border-0 bg-transparent px-1.5 py-1 text-[12.5px] leading-relaxed text-[var(--text-primary)] outline-none"
             disabled={!providerReady}
           />
-          <div className="relative flex items-center justify-end gap-2 px-1">
-            <ChatModelPicker disabled={streaming} onOpen={() => setPickerOpen(false)} />
-            {streaming ? (
-              <Button size="sm" variant="secondary" onClick={stop} icon={<Square size={11} />}>
-                停止
-              </Button>
-            ) : (
+          <div className="ai-chat-toolbar">
+            <div className="ai-chat-tools">
               <Button
                 size="sm"
-                variant="primary"
-                onClick={() => void submit()}
-                disabled={!input.trim() || !providerReady || (citeScope.mode === "notes" && libraryLoading)}
-                icon={<ArrowUp size={12} />}
+                variant="ghost"
+                title="根据输入描述或当前笔记内容一键生成流程图/UML"
+                icon={<GitBranchPlus size={12} aria-hidden="true" />}
+                onClick={() =>
+                  window.dispatchEvent(
+                    new CustomEvent("markweave-open-ai-diagram", {
+                      detail: {
+                        text: input.trim() || currentNote?.content?.slice(0, 600) || "",
+                      },
+                    })
+                  )
+                }
               >
-                发送
+                生成图表
               </Button>
-            )}
+              <Button
+                size="sm"
+                variant="ghost"
+                title="跨多篇笔记综合分析并生成带行级溯源的研报草稿"
+                icon={<Sparkles size={12} aria-hidden="true" />}
+                onClick={() =>
+                  window.dispatchEvent(
+                    new CustomEvent("markweave:open-synthesis-studio", {
+                      detail: {
+                        topic: input.trim(),
+                      },
+                    })
+                  )
+                }
+              >
+                综合研报
+              </Button>
+            </div>
+            <div className="ai-chat-submit">
+              <ChatModelPicker disabled={streaming} onOpen={() => setPickerOpen(false)} />
+              {streaming ? (
+                <Button size="sm" variant="secondary" onClick={stop} icon={<Square size={12} aria-hidden="true" />}>
+                  停止
+                </Button>
+              ) : (
+                <Button
+                  size="sm"
+                  variant="primary"
+                  onClick={() => void submit()}
+                  disabled={!input.trim() || !providerReady || (citeScope.mode === "notes" && libraryLoading)}
+                  icon={<ArrowUp size={12} aria-hidden="true" />}
+                >
+                  发送
+                </Button>
+              )}
+            </div>
           </div>
         </div>
       </div>

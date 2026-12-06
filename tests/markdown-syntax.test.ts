@@ -22,7 +22,7 @@ function hasLinkMark(markdown: string): boolean {
 function countHardBreaks(markdown: string): number {
   let count = 0;
   markdownToDoc(markdown, schema).descendants((node) => {
-    if (node.type.name === "hard_break") count++;
+    if (node.type.name === "hard_break" && !node.attrs.soft) count++;
   });
   return count;
 }

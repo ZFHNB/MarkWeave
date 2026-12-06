@@ -1,3 +1,5 @@
+import { enhanceSettingsDescriptions } from "../../ui/settings-tooltip";
+
 export function openTableInsertDialog(onConfirm: (rows: number, cols: number) => void): void {
   document.querySelector(".ty-modal-overlay")?.remove();
 
@@ -8,19 +10,18 @@ export function openTableInsertDialog(onConfirm: (rows: number, cols: number) =>
   overlay.innerHTML = `
     <div class="ty-modal-card ty-table-dialog-card">
       <div class="ty-modal-header">
-        <span class="ty-modal-icon">📊</span>
-        <h3>插入表格</h3>
+        <div class="ty-modal-title-row" data-info-tooltip="输入需要创建的表格列数与行数，有效范围 1–50">
+          <span class="ty-modal-icon">📊</span>
+          <h3>插入表格</h3>
+        </div>
       </div>
-      <p class="ty-modal-desc">
-        请输入需要创建的表格列数与行数（范围 1–50）：
-      </p>
       <div class="ty-table-dialog-inputs">
         <div class="ty-table-dialog-field">
-          <label for="table-input-cols">列数 (Columns):</label>
+          <label for="table-input-cols">列数</label>
           <input type="number" id="table-input-cols" min="1" max="50" value="3" />
         </div>
         <div class="ty-table-dialog-field">
-          <label for="table-input-rows">行数 (Rows, 含表头):</label>
+          <label for="table-input-rows">行数（含表头）</label>
           <input type="number" id="table-input-rows" min="1" max="50" value="4" />
         </div>
       </div>
@@ -32,6 +33,7 @@ export function openTableInsertDialog(onConfirm: (rows: number, cols: number) =>
   `;
 
   document.body.appendChild(overlay);
+  const tooltipController = enhanceSettingsDescriptions(overlay);
 
   const colsInput = overlay.querySelector<HTMLInputElement>("#table-input-cols")!;
   const rowsInput = overlay.querySelector<HTMLInputElement>("#table-input-rows")!;
@@ -53,6 +55,7 @@ export function openTableInsertDialog(onConfirm: (rows: number, cols: number) =>
   };
 
   const close = () => {
+    tooltipController.destroy();
     window.removeEventListener("keydown", onKeyDown);
     overlay.remove();
   };

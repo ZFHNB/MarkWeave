@@ -69,10 +69,11 @@ function showFootnoteTooltip(anchor: HTMLElement, id: string, content: string): 
     document.body.appendChild(tooltipEl);
   }
 
+  const num = anchor.getAttribute("data-footnote-num");
   tooltipEl.innerHTML = "";
   const label = document.createElement("div");
   label.className = "md-footnote-tooltip-id";
-  label.textContent = `[^${id}]`;
+  label.textContent = num ? `[${num}] [^${id}]` : `[^${id}]`;
   const body = document.createElement("div");
   body.className = "md-footnote-tooltip-body";
   body.textContent = content;

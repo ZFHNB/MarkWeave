@@ -1,7 +1,13 @@
 :root {
     --bg-color:  #363B40;
     --side-bar-bg-color: #2E3033;
-    --text-color: #b8bfc6;
+    --sidebar-bg-color: #2E3033;
+    --sidebar-border-color: #454a50;
+    --text-color: #c8cfd6;
+    --heading-color: #e6e8ec;
+    --code-bg-color: #24292e;
+    --border-color: #474d54;
+    --meta-mark-color: #8b949e;
 
     --select-text-bg-color:#4a89dc;
 
@@ -328,7 +334,8 @@ var {
 code,
 tt,
 var {
-    background: rgba(0, 0, 0, 0.05);
+    background: rgba(255, 255, 255, 0.08);
+    color: #e2e8f0;
 }
 
 kbd {
@@ -343,7 +350,24 @@ kbd {
 pre.md-fences {
     padding: 10px 10px 10px 30px;
     margin-bottom: 20px;
-    background: #333;
+    background: #24292e;
+    color: #d8dee9;
+}
+
+.md-fences-wrapper,
+.md-fences-wrapper pre.md-fences-content {
+    background-color: #24292e;
+    color: #d8dee9;
+    border-color: #474d54;
+}
+
+pre code,
+.md-fences-content code,
+.md-fences-content pre {
+    background: transparent !important;
+    border: none !important;
+    padding: 0 !important;
+    color: inherit;
 }
 
 .CodeMirror-gutters {

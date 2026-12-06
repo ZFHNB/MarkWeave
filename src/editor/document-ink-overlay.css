@@ -1,0 +1,97 @@
+.ty-editor-body-row > .mw-document-ink-overlay {
+  position: absolute;
+  z-index: 12;
+  color: var(--primary-color, #2563eb);
+  pointer-events: none;
+}
+
+.ty-editor-body-row > .mw-document-ink-overlay.is-drawing {
+  pointer-events: auto;
+  touch-action: none;
+  cursor: crosshair;
+}
+
+.ty-icon-btn.mw-document-ink-toggle {
+  padding-inline: 5px;
+}
+
+.mw-document-ink-toggle[aria-pressed="true"] {
+  color: var(--primary-color, #2563eb);
+  background: color-mix(in srgb, var(--primary-color, #2563eb) 16%, transparent);
+}
+
+.mw-ink-tools {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding-inline-start: 8px;
+  border-inline-start: 1px solid var(--border-color, #e1e4e8);
+}
+
+.mw-ink-tools[hidden],
+.mw-ink-tool-panel[hidden] {
+  display: none;
+}
+
+.mw-ink-tools > button {
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 28px;
+  padding: 0;
+  color: var(--ink-tool-color);
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  cursor: pointer;
+}
+
+.mw-ink-tools > button:hover,
+.mw-ink-tools > button[aria-pressed="true"] {
+  background: color-mix(in srgb, var(--ink-tool-color) 15%, transparent);
+  border-color: color-mix(in srgb, var(--ink-tool-color) 45%, transparent);
+}
+
+.mw-ink-tool-panel {
+  position: absolute;
+  z-index: 50;
+  top: calc(100% + 6px);
+  display: grid;
+  gap: 7px;
+  width: 202px;
+  padding: 10px;
+  color: var(--text-color, #24292f);
+  background: var(--bg-color, #fff);
+  border: 1px solid var(--border-color, #e1e4e8);
+  border-radius: 6px;
+  box-shadow: 0 5px 16px #0002;
+  font-size: 12px;
+}
+
+.mw-ink-tool-panel label,
+.mw-ink-tool-panel label > span:last-child {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.mw-ink-tool-panel input[type="range"] {
+  width: 92px;
+}
+
+.mw-ink-tool-panel output {
+  min-width: 24px;
+  text-align: end;
+}
+
+.mw-ink-tool-panel button,
+.mw-ink-tool-panel select {
+  color: inherit;
+  background: var(--bg-color, #fff);
+  border: 1px solid var(--border-color, #e1e4e8);
+  border-radius: 4px;
+  font: inherit;
+  padding: 3px 5px;
+}

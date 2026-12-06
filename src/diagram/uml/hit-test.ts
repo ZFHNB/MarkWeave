@@ -85,6 +85,8 @@ export function distanceToEdge(
 export interface HitTestOptions {
   /** 连线命中的容差（像素） */
   edgeTolerance?: number;
+  /** 原地编辑时优先命中画在连线上方的图形 */
+  preferNodes?: boolean;
 }
 
 /**
@@ -97,6 +99,10 @@ export function hitTest(
   doc: UMLDocument,
   options: HitTestOptions = {}
 ): HitResult | null {
+  if (options.preferNodes) {
+    const node = hitNode(point, doc.nodes);
+    if (node) return node;
+  }
   const tolerance = options.edgeTolerance ?? 6;
   const nodes = new Map(doc.nodes.map((n) => [n.id, n]));
 
@@ -108,14 +114,14 @@ export function hitTest(
       bestEdge = { kind: "edge", id: edge.id, distance: d };
     }
   }
-  if (bestEdge) return bestEdge;
+  return bestEdge ?? (options.preferNodes ? null : hitNode(point, doc.nodes));
+}
 
-  // 2. 图形：从后往前找，后添加的在上层
+function hitNode(point: UMLPoint, nodes: UMLNode[]): HitResult | null {
   let bestNode: HitResult | null = null;
-  for (const node of doc.nodes) {
+  for (const node of nodes) {
     if (!pointInNode(point, node)) continue;
     const d = distanceToNodeCenter(point, node);
-    // 取最上层的：后出现且距离近的优先
     if (!bestNode || d < bestNode.distance) {
       bestNode = { kind: "node", id: node.id, distance: d };
     }
@@ -183,4 +189,59 @@ export function nearestPort(
 
   candidates.sort((a, b) => a.dist - b.dist);
   return candidates[0].port;
+}
+
+export type UMLPort = "top" | "right" | "bottom" | "left";
+
+/** 根据两个图形相对方位自动选取最自然的一对连接端口（横向并排取 right->left，纵向堆叠取 bottom->top） */
+export function smartConnectPorts(
+  fromNode: UMLNode,
+  toNode: UMLNode
+): { fromPort: UMLPort; toPort: UMLPort } {
+  const fromCx = fromNode.x + fromNode.width / 2;
+  const fromCy = fromNode.y + fromNode.height / 2;
+  const toCx = toNode.x + toNode.width / 2;
+  const toCy = toNode.y + toNode.height / 2;
+
+  const dx = toCx - fromCx;
+  const dy = toCy - fromCy;
+
+  // 若两者在水平方向明显分开或水平跨度大于垂直跨度，优先左右边对接
+  const horizontalGap = Math.max(
+    toNode.x - (fromNode.x + fromNode.width),
+    fromNode.x - (toNode.x + toNode.width)
+  );
+  const verticalGap = Math.max(
+    toNode.y - (fromNode.y + fromNode.height),
+    fromNode.y - (toNode.y + toNode.height)
+  );
+
+  if (horizontalGap > verticalGap || (horizontalGap <= 0 && verticalGap <= 0 && Math.abs(dx) >= Math.abs(dy))) {
+    return dx >= 0 ? { fromPort: "right", toPort: "left" } : { fromPort: "left", toPort: "right" };
+  }
+  return dy >= 0 ? { fromPort: "bottom", toPort: "top" } : { fromPort: "top", toPort: "bottom" };
+}
+
+/** 命中已选中连线的控制点/中点，用于拖动调整折点 */
+export function hitEdgeWaypoint(
+  point: UMLPoint,
+  edge: UMLEdge,
+  nodes: Map<string, UMLNode>,
+  tolerance = 10
+): { index: number; isNew: boolean; point: UMLPoint } | null {
+  if (edge.points && edge.points.length > 0) {
+    for (let i = 0; i < edge.points.length; i++) {
+      const wp = edge.points[i];
+      if (Math.hypot(point.x - wp.x, point.y - wp.y) <= tolerance) {
+        return { index: i, isNew: false, point: wp };
+      }
+    }
+  }
+  const from = resolveEndpoint(edge.from, nodes);
+  const to = resolveEndpoint(edge.to, nodes);
+  const mid = { x: (from.x + to.x) / 2, y: (from.y + to.y) / 2 };
+  if (Math.hypot(point.x - mid.x, point.y - mid.y) <= tolerance) {
+    return { index: 0, isNew: true, point: mid };
+  }
+  return null;
 }

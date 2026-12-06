@@ -47,8 +47,24 @@ export function fuzzyTextScore(query: string, text: string): number {
   return 0;
 }
 
+/** 清洗搜索摘要中的常见原始 Markdown 标记（如 **、##、`、[]()），避免结果预览裸露星号 */
+export function stripMarkdownForPreview(text: string): string {
+  return text
+    .replace(/```[^\r\n]*/g, " ")
+    .replace(/!\[([^\]]*)\]\([^)]*\)/g, "$1")
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
+    .replace(/\[\^[^\]]+\]/g, "")
+    .replace(/(^|\s)#{1,6}\s+/gm, "$1")
+    .replace(/(^|\n)\s*>+\s?/g, "$1")
+    .replace(/(\*\*|__|~~|==)(.*?)\1/g, "$2")
+    .replace(/`([^`]*)`/g, "$1")
+    .replace(/[*_~`]+/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
 export function searchPreview(text: string, query: string, width = 110): string {
-  const plain = text.replace(/\s+/g, " ").trim();
+  const plain = stripMarkdownForPreview(text);
   const needle = query.trim().toLowerCase();
   const lower = plain.toLowerCase();
   let position = needle ? lower.indexOf(needle) : 0;

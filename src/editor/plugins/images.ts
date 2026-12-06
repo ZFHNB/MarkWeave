@@ -1,4 +1,5 @@
-import { Plugin, PluginKey } from "prosemirror-state";
+import type { Node as PMNode } from "prosemirror-model";
+import { NodeSelection, Plugin, PluginKey } from "prosemirror-state";
 import type { EditorView } from "prosemirror-view";
 import { schema } from "../schema";
 
@@ -51,7 +52,7 @@ export function createImagePlugin(options: ImageInsertOptions = {}): Plugin {
           const insertPos = position?.pos ?? view.state.selection.from;
 
           void (async () => {
-            const nodes = [];
+            const nodes: PMNode[] = [];
             for (const file of files) {
               const src = options.persistFile
                 ? (await options.persistFile(file)) ?? (await readAsDataUrl(file))
@@ -65,7 +66,24 @@ export function createImagePlugin(options: ImageInsertOptions = {}): Plugin {
               );
             }
             if (nodes.length > 0) {
-              const tr = view.state.tr.insert(insertPos, nodes);
+              let tr = view.state.tr.insert(insertPos, nodes);
+              if (nodes.length === 1) {
+                let insertedPos: number | null = null;
+                tr.doc.descendants((n, pos) => {
+                  if (n === nodes[0]) {
+                    insertedPos = pos;
+                    return false;
+                  }
+                  return insertedPos === null;
+                });
+                if (insertedPos !== null) {
+                  try {
+                    tr = tr.setSelection(NodeSelection.create(tr.doc, insertedPos));
+                  } catch {
+                    /* keep selection if non-selectable */
+                  }
+                }
+              }
               view.dispatch(tr.scrollIntoView());
             }
           })();
@@ -90,7 +108,23 @@ export function createImagePlugin(options: ImageInsertOptions = {}): Plugin {
               alt: "pasted-image",
               title: null,
             });
-            view.dispatch(view.state.tr.replaceSelectionWith(node).scrollIntoView());
+            let tr = view.state.tr.replaceSelectionWith(node);
+            let insertedPos: number | null = null;
+            tr.doc.descendants((n, pos) => {
+              if (n === node) {
+                insertedPos = pos;
+                return false;
+              }
+              return insertedPos === null;
+            });
+            if (insertedPos !== null) {
+              try {
+                tr = tr.setSelection(NodeSelection.create(tr.doc, insertedPos));
+              } catch {
+                /* keep default selection */
+              }
+            }
+            view.dispatch(tr.scrollIntoView());
           })();
 
           return true;

@@ -2,16 +2,18 @@ import { openDialog, toast } from "../../ui/components";
 import { getDesktopAPI } from "../../platform/desktop";
 import { modelEndpoint } from "../assistant";
 import { endpointIdentity, fetchProviderModels, providerForEndpoint, providerPresets } from "./ai/model-catalog";
+import { renderProviderIconHtml } from "./ai/provider-icons";
 import { testModel } from "./ai/providers";
 import { restoreModelKey, saveModelSettings, useSettingsStore } from "./store/settingsStore";
 import { useUiStore } from "./store/uiStore";
 import "../panel.css";
 
-const providerIcons = ["◈", "智", "☾", "✳", "✦", "⬡", "◎"];
 export function modelSettingsMarkup(): string {
   const hasVault = Boolean(getDesktopAPI()?.writeModelKey);
-  const presets = [{ id: "", label: "自定义接口", icon: "⌘" },
-    ...providerPresets.map((preset, index) => ({ ...preset, icon: providerIcons[index] }))];
+  const presets = [{ id: "", label: "自定义接口" }, ...providerPresets];
+  const keyDesc = hasVault
+    ? "提问时会向当前配置的接口发送问题、引用片段与近期对话；摘要会发送当前文档部分内容。"
+    : "API Key 仅用于当前会话。提问时会向当前配置的接口发送问题、引用片段与近期对话；摘要会发送当前文档部分内容。";
   return `
       <form class="mw-ai-settings" autocomplete="off">
         <label>使用模式
@@ -23,7 +25,7 @@ export function modelSettingsMarkup(): string {
         <fieldset>
           <div>服务商
             <div class="mw-provider-list" role="group" aria-label="模型服务商">
-              ${presets.map((preset) => `<button class="ty-btn" type="button" data-model-provider="${preset.id}" aria-pressed="false"><span class="mw-provider-symbol" aria-hidden="true">${preset.icon}</span>${preset.label}</button>`).join("")}
+              ${presets.map((preset) => `<button class="ty-btn" type="button" data-model-provider="${preset.id}" aria-pressed="false"><span class="mw-provider-symbol" aria-hidden="true">${renderProviderIconHtml(preset.id, 15)}</span>${preset.label}</button>`).join("")}
             </div>
           </div>
           <label>接口地址
@@ -37,14 +39,17 @@ export function modelSettingsMarkup(): string {
           </div>
           <select class="ty-settings-select" aria-label="检测到的模型" data-model-list hidden></select>
           <div class="mw-ai-setting-row">
-            <label>API Key
-              <input class="ty-settings-input" name="key" type="password" autocomplete="new-password" maxlength="8192" spellcheck="false">
-            </label>
+            <div class="mw-ai-field">
+              <div class="ty-settings-info">
+                <label class="ty-settings-label" for="mw-model-api-key">API Key</label>
+                <span class="ty-settings-desc">${keyDesc}</span>
+              </div>
+              <input class="ty-settings-input" id="mw-model-api-key" name="key" type="password" autocomplete="new-password" maxlength="8192" spellcheck="false">
+            </div>
             <button class="ty-btn" type="button" data-model-reveal aria-pressed="false">显示</button>
             <button class="ty-btn" type="button" data-model-clear>清除</button>
           </div>
-          ${hasVault ? '<label class="mw-ai-remember"><input type="checkbox" name="remember"> 在本机加密保存 API Key</label>' : '<p class="ty-modal-desc">API Key 仅用于当前会话。</p>'}
-          <p class="ty-modal-desc">提问时会向上面填写的接口发送问题、引用片段和近期对话；摘要会发送当前文档的部分内容。</p>
+          ${hasVault ? '<label class="mw-ai-remember"><input type="checkbox" name="remember"> 在本机加密保存 API Key</label>' : ""}
           <div class="mw-ai-settings-actions">
             <button class="ty-btn" type="button" data-model-test>测试连接</button>
           </div>
@@ -277,5 +282,9 @@ export async function openModelSettings(): Promise<void> {
     },
   });
   binding = await bindModelSettings(dialog.overlay);
-  if (!dialog.overlay.isConnected) binding.destroy();
+  if (!dialog.overlay.isConnected) {
+    binding.destroy();
+  } else {
+    dialog.refreshTooltips();
+  }
 }

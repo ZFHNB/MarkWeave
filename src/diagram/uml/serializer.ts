@@ -26,6 +26,12 @@ const SHAPE_KINDS: ShapeKind[] = [
   "hexagon",
   "star",
   "note",
+  "uml_class",
+  "uml_interface",
+  "uml_component",
+  "uml_database",
+  "uml_actor",
+  "uml_lifeline",
 ];
 
 const ARROW_HEADS: ArrowHead[] = ["none", "arrow", "triangle", "diamond"];
@@ -95,6 +101,7 @@ function parseNode(raw: unknown, index: number): UMLNode | null {
         : undefined,
     radius: typeof obj.radius === "number" ? obj.radius : undefined,
     rotation: typeof obj.rotation === "number" ? obj.rotation : undefined,
+    linkTarget: str(obj.linkTarget)?.trim() || undefined,
   };
 }
 
@@ -236,7 +243,7 @@ export function serializeUMLDocument(doc: UMLDocument): string {
         width: Math.round(n.width),
         height: Math.round(n.height),
       };
-      if (n.text) out.text = n.text;
+      if (n.text !== undefined) out.text = n.text;
       if (n.fill) out.fill = n.fill;
       if (n.stroke) out.stroke = n.stroke;
       if (n.textAlign && n.textAlign !== "center") out.textAlign = n.textAlign;
@@ -246,6 +253,7 @@ export function serializeUMLDocument(doc: UMLDocument): string {
       if (n.strokeStyle && n.strokeStyle !== "solid") out.strokeStyle = n.strokeStyle;
       if (typeof n.radius === "number") out.radius = n.radius;
       if (typeof n.rotation === "number") out.rotation = n.rotation;
+      if (n.linkTarget && n.linkTarget.trim()) out.linkTarget = n.linkTarget.trim();
       return out;
     }),
     edges: doc.edges.map((e) => {

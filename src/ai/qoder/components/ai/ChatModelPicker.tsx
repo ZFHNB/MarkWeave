@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useId, useRef, useState, type CSSProperties } from "react";
 import { Check, ChevronDown, ChevronLeft, RotateCcw } from "lucide-react";
-import { fetchProviderModels } from "../../ai/model-catalog";
+import { fetchProviderModels, providerForEndpoint } from "../../ai/model-catalog";
 import { reasoningLabels, reasoningProfile, type ReasoningEffort } from "../../ai/reasoning";
 import { chooseChatModel, restoreModelKey, useSettingsStore } from "../../store/settingsStore";
 import { useUiStore } from "../../store/uiStore";
 import { AiModeBadge } from "./AiModeBadge";
+import { ProviderIcon } from "./ProviderIcon";
 
 interface CatalogResult {
   endpoint: string;
@@ -163,7 +164,7 @@ export function ChatModelPicker({ disabled, onOpen }: { disabled: boolean; onOpe
       <button
         ref={trigger}
         type="button"
-        className="ui-focus inline-flex min-w-0 items-center gap-1 rounded-full pl-0.5 pr-1 text-[var(--text-secondary)] hover:bg-[var(--bg-muted)] disabled:opacity-60"
+        className="ai-model-trigger ui-focus inline-flex max-w-full min-w-0 items-center gap-1 rounded-md px-1.5 text-[var(--text-secondary)] hover:bg-[var(--bg-muted)] disabled:opacity-60"
         aria-label="选择模型和推理强度"
         aria-expanded={remote ? open : undefined}
         aria-controls={open ? "ai-chat-model-picker" : undefined}
@@ -199,7 +200,10 @@ export function ChatModelPicker({ disabled, onOpen }: { disabled: boolean; onOpe
           ) : (
             <button ref={modelSelect} id="ai-chat-model" type="button" className="ai-model-select ui-focus"
               title={chatModel || undefined} aria-haspopup="listbox" aria-expanded={false} onClick={() => setShowModels(true)}>
-              <span className="truncate">{chatModel || "选择模型"}</span>
+              <span className="flex min-w-0 items-center gap-1.5">
+                <ProviderIcon id={providerForEndpoint(apiBaseUrl)?.id ?? ""} size={13} className="shrink-0 text-[var(--text-secondary)]" />
+                <span className="truncate">{chatModel || "选择模型"}</span>
+              </span>
               <ChevronDown size={13} className="shrink-0" aria-hidden="true" />
             </button>
           )}

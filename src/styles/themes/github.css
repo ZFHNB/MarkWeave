@@ -266,6 +266,15 @@ code {
     padding: 0 2px 0 2px;
 }
 
+pre code,
+.md-fences-content code {
+    background-color: transparent !important;
+    border: none !important;
+    padding: 0 !important;
+    font-size: inherit;
+    border-radius: 0;
+}
+
 .md-fences {
     margin-bottom: 15px;
     margin-top: 15px;

@@ -123,7 +123,10 @@ class LocalStorageRepository implements NoteRepository {
   }
 
   private write(notes: Note[]): void {
-    localStorage.setItem(LS_KEY, JSON.stringify(notes));
+    const storable = notes.map((note) => note.original ? {
+      ...note, original: { name: note.original.name },
+    } : note);
+    localStorage.setItem(LS_KEY, JSON.stringify(storable));
   }
 
   async list(): Promise<Note[]> {

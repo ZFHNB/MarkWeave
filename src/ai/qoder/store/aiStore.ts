@@ -15,7 +15,9 @@ import {
 } from "../ai/providers";
 import {
   buildCitations,
+  buildLocalFallbackAnswer,
   extractiveSummary,
+  isSummaryIntent,
   prepareRagMessages,
   prepareSummaryMessages,
 } from "../ai/rag";
@@ -195,6 +197,20 @@ export const useAiStore = create<AiState>()((set, get) => {
       const recent = conversationHistory(history, scoped);
       const chunks = await retrieveConversationChunks(trimmed, scoped, recent, controller.signal);
       if (!isCurrent()) return;
+
+      // 本地模式：若提问属于「总结/概览/大纲」类指令，直接桥接本地抽取式摘要引擎并返回可点击引用
+      if (provider.kind === "demo" && isSummaryIntent(trimmed)) {
+        const fallback = buildLocalFallbackAnswer(trimmed, scoped, chunks);
+        if (fallback) {
+          patch({
+            content: fallback.content,
+            citations: fallback.citations,
+            status: "done",
+          });
+          return;
+        }
+      }
+
       if (chunks.length === 0) {
         patch({
           content: "在引用的笔记中未找到相关内容。可以换个说法，或在底部的「引用」中增加几篇笔记。",

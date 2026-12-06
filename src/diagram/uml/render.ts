@@ -16,6 +16,9 @@ export interface UMLRenderOptions {
   padding?: number;
   /** 每个图形的 data-id，便于交互层挂事件 */
   includeIds?: boolean;
+  /** 是否按图元实际外接矩形自动裁剪视口（用于文档嵌入卡片，消除大片空白网格） */
+  cropToContent?: boolean;
+  placementPreview?: UMLNode;
 }
 
 export interface UMLTheme {
@@ -66,6 +69,32 @@ function round(n: number): number {
 
 /* ================= 形状路径 ================= */
 
+const fallbackText: Partial<Record<UMLNode["kind"], string>> = {
+  uml_class: "ClassName\n---\n+ field: Type\n---\n+ method()",
+  uml_interface: "«interface»\nService",
+  uml_actor: "Actor",
+  uml_lifeline: "Object",
+};
+
+export function nodeDisplayText(node: UMLNode): string {
+  return node.text ?? fallbackText[node.kind] ?? "";
+}
+
+function wrapNodeGroup(node: UMLNode, includeId: boolean, inner: string): string {
+  const idAttr = includeId ? ` data-node-id="${esc(node.id)}"` : "";
+  const link = (node.linkTarget ?? "").trim();
+  const linkAttr = link ? ` data-link-target="${esc(link)}"` : "";
+  const cls = link ? "uml-node uml-node-linked" : "uml-node";
+  const bx = round(node.x + node.width - 10);
+  const by = round(node.y + 10);
+  const badge = link
+    ? `<g class="uml-link-badge" pointer-events="none"><circle cx="${bx}" cy="${by}" r="7" fill="#2563eb"/><text x="${bx}" y="${round(
+        by + 3.2
+      )}" text-anchor="middle" font-size="9" font-weight="700" fill="#ffffff">↗</text></g>`
+    : "";
+  return `<g class="${cls}"${idAttr}${linkAttr}>${inner}${badge}</g>`;
+}
+
 /** 生成单个图形的 SVG 元素（内部坐标基于绝对画布坐标） */
 export function shapeMarkup(
   node: UMLNode,
@@ -85,7 +114,6 @@ export function shapeMarkup(
   const common = `fill="${esc(fill)}" stroke="${esc(stroke)}" stroke-width="${round(
     strokeWidth
   )}"${strokeDash}`;
-  const idAttr = includeId ? ` data-node-id="${esc(node.id)}"` : "";
 
   let shape = "";
   switch (node.kind) {
@@ -135,7 +163,7 @@ export function shapeMarkup(
     }
     case "note": {
       // 便签：右上角折角
-      const fold = Math.min(w * 0.18, 24);
+      const fold = Math.min(w * 0.18, h / 2, 24);
       shape =
         `<path d="M ${round(x)} ${round(y)} H ${round(x + w - fold)} L ${round(
           x + w
@@ -150,6 +178,119 @@ export function shapeMarkup(
         h
       )}" rx="${round(node.radius ?? Math.min(w, h) * 0.18)}" ${common} />`;
       break;
+    case "uml_class": {
+      const sections = nodeDisplayText(node)
+        .split(/\n-{3,}\n/)
+        .map((s) => s.split(/\r?\n/).filter((l) => l.trim().length > 0));
+      const headLines = sections[0];
+      const attrLines = sections[1] ?? [];
+      const methodLines = sections[2] ?? [];
+      const fs = node.fontSize ?? 13;
+      const lh = Math.round(fs * 1.3);
+      const headH = Math.max(28, headLines.length * lh + 10);
+      const attrH = Math.max(attrLines.length > 0 ? attrLines.length * lh + 10 : 20, Math.round((h - headH) * 0.45));
+      const yAttr = y + headH;
+      const yMethod = Math.min(y + h - 14, yAttr + attrH);
+      const tc = esc(node.textColor || theme.text);
+
+      shape = `<rect x="${round(x)}" y="${round(y)}" width="${round(w)}" height="${round(h)}" ${common} />`;
+      shape += `<line x1="${round(x)}" y1="${round(yAttr)}" x2="${round(x + w)}" y2="${round(yAttr)}" stroke="${esc(stroke)}" stroke-width="1.5" />`;
+      shape += `<line x1="${round(x)}" y1="${round(yMethod)}" x2="${round(x + w)}" y2="${round(yMethod)}" stroke="${esc(stroke)}" stroke-width="1.5" />`;
+      let customText = `<text text-anchor="middle" font-size="${round(fs)}" font-weight="600" fill="${tc}" style="user-select:none">`;
+      headLines.forEach((line, i) => {
+        customText += `<tspan x="${round(x + w / 2)}" y="${round(y + 18 + i * lh)}">${esc(line)}</tspan>`;
+      });
+      customText += `</text><text text-anchor="start" font-size="${round(Math.max(11, fs - 1))}" fill="${tc}" style="user-select:none">`;
+      attrLines.forEach((line, i) => {
+        const ty = yAttr + 15 + i * lh;
+        if (ty < yMethod - 2) customText += `<tspan x="${round(x + 8)}" y="${round(ty)}">${esc(line)}</tspan>`;
+      });
+      methodLines.forEach((line, i) => {
+        const ty = yMethod + 15 + i * lh;
+        if (ty < y + h - 2) customText += `<tspan x="${round(x + 8)}" y="${round(ty)}">${esc(line)}</tspan>`;
+      });
+      customText += `</text>`;
+      return wrapNodeGroup(node, includeId, `${shape}${customText}`);
+    }
+    case "uml_interface": {
+      const lines = nodeDisplayText(node).split(/\r?\n/).filter((l) => l.trim().length > 0);
+      const headH = Math.min(h * 0.45, 34);
+      const fs = node.fontSize ?? 13;
+      const tc = esc(node.textColor || theme.text);
+      shape = `<rect x="${round(x)}" y="${round(y)}" width="${round(w)}" height="${round(h)}" rx="4" ${common} />`;
+      shape += `<line x1="${round(x)}" y1="${round(y + headH)}" x2="${round(x + w)}" y2="${round(y + headH)}" stroke="${esc(stroke)}" stroke-width="1.5" />`;
+      const header = lines[0] ?? "";
+      const rest = lines.slice(1);
+      let customText = `<text text-anchor="middle" font-size="${round(Math.max(11, fs - 1))}" font-style="italic" fill="${tc}" style="user-select:none"><tspan x="${round(x + w / 2)}" y="${round(y + headH * 0.65)}">${esc(header)}</tspan></text>`;
+      if (rest.length > 0) {
+        const lh = Math.round(fs * 1.3);
+        customText += `<text text-anchor="middle" font-size="${round(fs)}" font-weight="600" fill="${tc}" style="user-select:none">`;
+        rest.forEach((line, i) => {
+          customText += `<tspan x="${round(x + w / 2)}" y="${round(y + headH + 18 + i * lh)}">${esc(line)}</tspan>`;
+        });
+        customText += `</text>`;
+      }
+      return wrapNodeGroup(node, includeId, `${shape}${customText}`);
+    }
+    case "uml_component": {
+      const tabW = 16;
+      const tabH = 10;
+      const xBody = x + 6;
+      const wBody = Math.max(24, w - 6);
+      shape =
+        `<rect x="${round(xBody)}" y="${round(y)}" width="${round(wBody)}" height="${round(h)}" rx="3" ${common} />` +
+        `<rect x="${round(x)}" y="${round(y + Math.max(10, h * 0.22))}" width="${tabW}" height="${tabH}" ${common} />` +
+        `<rect x="${round(x)}" y="${round(y + Math.min(h - 20, h * 0.62))}" width="${tabW}" height="${tabH}" ${common} />`;
+      break;
+    }
+    case "uml_database": {
+      const ry = Math.min(14, Math.max(8, h * 0.16));
+      const rx = w / 2;
+      const cx = x + rx;
+      shape =
+        `<path d="M ${round(x)} ${round(y + ry)} V ${round(y + h - ry)} A ${round(rx)} ${round(ry)} 0 0 0 ${round(x + w)} ${round(y + h - ry)} V ${round(y + ry)} Z" ${common} />` +
+        `<ellipse cx="${round(cx)}" cy="${round(y + ry)}" rx="${round(rx)}" ry="${round(ry)}" ${common} />`;
+      break;
+    }
+    case "uml_actor": {
+      const cx = x + w / 2;
+      const headR = Math.min(14, Math.max(8, Math.min(w, h) * 0.13));
+      const headCy = y + headR + 6;
+      const neckY = headCy + headR;
+      const waistY = y + Math.max(headR * 2 + 28, h * 0.56);
+      const armY = neckY + Math.max(10, (waistY - neckY) * 0.35);
+      const armSpan = Math.min(w * 0.34, 24);
+      const legSpan = Math.min(w * 0.28, 20);
+      const footY = waistY + Math.min(28, h * 0.2);
+      const sw = round(strokeWidth);
+      shape =
+        `<circle cx="${round(cx)}" cy="${round(headCy)}" r="${round(headR)}" ${common} />` +
+        `<line x1="${round(cx)}" y1="${round(neckY)}" x2="${round(cx)}" y2="${round(waistY)}" stroke="${esc(stroke)}" stroke-width="${sw}" />` +
+        `<line x1="${round(cx - armSpan)}" y1="${round(armY)}" x2="${round(cx + armSpan)}" y2="${round(armY)}" stroke="${esc(stroke)}" stroke-width="${sw}" />` +
+        `<line x1="${round(cx)}" y1="${round(waistY)}" x2="${round(cx - legSpan)}" y2="${round(footY)}" stroke="${esc(stroke)}" stroke-width="${sw}" />` +
+        `<line x1="${round(cx)}" y1="${round(waistY)}" x2="${round(cx + legSpan)}" y2="${round(footY)}" stroke="${esc(stroke)}" stroke-width="${sw}" />`;
+      const actorText = nodeDisplayText(node).trim();
+      const tc = esc(node.textColor || theme.text);
+      const fs = node.fontSize ?? 13;
+      const textEl = actorText
+        ? `<text text-anchor="middle" font-size="${round(fs)}" fill="${tc}" style="user-select:none"><tspan x="${round(cx)}" y="${round(Math.min(y + h - 4, footY + 16))}">${esc(actorText)}</tspan></text>`
+        : "";
+      return wrapNodeGroup(node, includeId, `${shape}${textEl}`);
+    }
+    case "uml_lifeline": {
+      const boxH = Math.min(44, Math.max(28, h * 0.28));
+      const cx = x + w / 2;
+      shape =
+        `<rect x="${round(x)}" y="${round(y)}" width="${round(w)}" height="${round(boxH)}" rx="3" ${common} />` +
+        `<line x1="${round(cx)}" y1="${round(y + boxH)}" x2="${round(cx)}" y2="${round(y + h)}" stroke="${esc(stroke)}" stroke-width="1.5" stroke-dasharray="6 5" />`;
+      const lifeText = nodeDisplayText(node).trim();
+      const tc = esc(node.textColor || theme.text);
+      const fs = node.fontSize ?? 13;
+      const textEl = lifeText
+        ? `<text text-anchor="middle" font-size="${round(fs)}" font-weight="600" fill="${tc}" style="user-select:none"><tspan x="${round(cx)}" y="${round(y + boxH / 2 + fs * 0.35)}">${esc(lifeText)}</tspan></text>`
+        : "";
+      return wrapNodeGroup(node, includeId, `${shape}${textEl}`);
+    }
     case "rectangle":
     default:
       shape = `<rect x="${round(x)}" y="${round(y)}" width="${round(w)}" height="${round(
@@ -158,7 +299,7 @@ export function shapeMarkup(
       break;
   }
 
-  return `<g class="uml-node"${idAttr}>${shape}${nodeText(node, theme)}</g>`;
+  return wrapNodeGroup(node, includeId, `${shape}${nodeText(node, theme)}`);
 }
 
 /** 5 角星顶点 */
@@ -377,14 +518,25 @@ export function edgeMarkup(
 
 /* ================= 整幅画布 ================= */
 
-/** 网格线 */
-function gridMarkup(width: number, height: number, theme: UMLTheme, step = 20): string {
+/** 网格线（按视口范围绘制，支持裁剪预览模式） */
+function gridMarkup(
+  x0: number,
+  y0: number,
+  width: number,
+  height: number,
+  theme: UMLTheme,
+  step = 20
+): string {
   const lines: string[] = [];
-  for (let x = step; x < width; x += step) {
-    lines.push(`M ${x} 0 V ${height}`);
+  const startX = Math.floor(x0 / step) * step;
+  const endX = x0 + width;
+  const startY = Math.floor(y0 / step) * step;
+  const endY = y0 + height;
+  for (let x = startX; x < endX; x += step) {
+    if (x > x0) lines.push(`M ${round(x)} ${round(y0)} V ${round(endY)}`);
   }
-  for (let y = step; y < height; y += step) {
-    lines.push(`M 0 ${y} H ${width}`);
+  for (let y = startY; y < endY; y += step) {
+    if (y > y0) lines.push(`M ${round(x0)} ${round(y)} H ${round(endX)}`);
   }
   if (lines.length === 0) return "";
   return `<path class="uml-grid" d="${lines.join(" ")}" stroke="${esc(
@@ -392,24 +544,84 @@ function gridMarkup(width: number, height: number, theme: UMLTheme, step = 20): 
   )}" stroke-width="1" fill="none" opacity="0.6" />`;
 }
 
+/** 计算图形与连线的紧凑外接矩形，用于文档内嵌卡片自动裁剪空白画布 */
+export function computeContentBounds(
+  doc: UMLDocument,
+  padding = 24
+): { x: number; y: number; width: number; height: number } {
+  if (doc.nodes.length === 0 && doc.edges.length === 0) {
+    return {
+      x: 0,
+      y: 0,
+      width: Math.min(360, Math.max(160, Math.round(doc.width))),
+      height: Math.min(180, Math.max(100, Math.round(doc.height))),
+    };
+  }
+
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+
+  const expand = (x: number, y: number) => {
+    if (x < minX) minX = x;
+    if (y < minY) minY = y;
+    if (x > maxX) maxX = x;
+    if (y > maxY) maxY = y;
+  };
+
+  const nodeMap = new Map(doc.nodes.map((n) => [n.id, n]));
+  for (const n of doc.nodes) {
+    expand(n.x, n.y);
+    expand(n.x + n.width, n.y + n.height);
+  }
+  for (const e of doc.edges) {
+    const f = resolveEndpoint(e.from, nodeMap);
+    const t = resolveEndpoint(e.to, nodeMap);
+    expand(f.x, f.y);
+    expand(t.x, t.y);
+    for (const p of e.points ?? []) expand(p.x, p.y);
+    if (e.label) {
+      const mx = (f.x + t.x) / 2;
+      const my = (f.y + t.y) / 2;
+      const halfW = Math.max(16, (e.label.length * 8 + 12) / 2);
+      expand(mx - halfW, my - 12);
+      expand(mx + halfW, my + 12);
+    }
+  }
+
+  const x = Math.floor(minX - padding);
+  const y = Math.floor(minY - padding);
+  const width = Math.max(120, Math.ceil(maxX - minX + padding * 2));
+  const height = Math.max(80, Math.ceil(maxY - minY + padding * 2));
+  return { x, y, width, height };
+}
+
 /**
  * 渲染整幅图形为 SVG 字符串。
  *
- * `viewBox` 固定为文档尺寸，外层用 CSS 缩放到容器宽度，
- * 这样同一份数据在预览、导出、打印中的比例始终一致。
+ * `cropToContent: true` 时根据图元实际外接矩形自动裁剪视口（用于嵌入卡片，
+ * 消除画布空白）；默认（false）使用完整文档画布尺寸供全屏编辑器操作。
  */
 export function renderUMLToSVG(doc: UMLDocument, options: UMLRenderOptions = {}): string {
   const theme = themeFor(Boolean(options.dark));
   const padding = options.padding ?? 0;
-  const width = Math.max(1, Math.round(doc.width));
-  const height = Math.max(1, Math.round(doc.height));
+  const bounds = options.cropToContent
+    ? computeContentBounds(doc, Math.max(16, padding || 24))
+    : {
+        x: 0,
+        y: 0,
+        width: Math.max(1, Math.round(doc.width)),
+        height: Math.max(1, Math.round(doc.height)),
+      };
   const includeIds = options.includeIds !== false;
 
   const nodes = new Map(doc.nodes.map((n) => [n.id, n]));
 
-  const grid = options.grid === false || doc.showGrid === false
-    ? ""
-    : gridMarkup(width, height, theme);
+  const grid =
+    options.grid === false || doc.showGrid === false
+      ? ""
+      : gridMarkup(bounds.x, bounds.y, bounds.width, bounds.height, theme);
 
   // 先画连线再画图形，避免线压在图形上方
   const edgeLayer = doc.edges
@@ -418,15 +630,19 @@ export function renderUMLToSVG(doc: UMLDocument, options: UMLRenderOptions = {})
   const nodeLayer = doc.nodes
     .map((n) => shapeMarkup(n, theme, includeIds))
     .join("\n");
+  const placement = options.placementPreview
+    ? `<g class="uml-shape-preview" opacity="0.6">${shapeMarkup(options.placementPreview, theme, false)}</g>`
+    : "";
 
-  return `<svg class="uml-svg" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${width} ${height}" width="${
-    width + padding * 2
-  }" height="${height + padding * 2}" role="img" aria-label="UML 图形">
-<rect class="uml-bg" x="0" y="0" width="${width}" height="${height}" fill="${esc(
+  const svgWidth = options.cropToContent ? bounds.width : bounds.width + padding * 2;
+  const svgHeight = options.cropToContent ? bounds.height : bounds.height + padding * 2;
+
+  return `<svg class="uml-svg" xmlns="http://www.w3.org/2000/svg" viewBox="${bounds.x} ${bounds.y} ${bounds.width} ${bounds.height}" width="${svgWidth}" height="${svgHeight}" role="img" aria-label="UML 图形">
+<rect class="uml-bg" x="${bounds.x}" y="${bounds.y}" width="${bounds.width}" height="${bounds.height}" fill="${esc(
     theme.background
   )}" />
 ${grid}
 <g class="uml-edges">${edgeLayer}</g>
-<g class="uml-nodes">${nodeLayer}</g>
+<g class="uml-nodes">${nodeLayer}${placement}</g>
 </svg>`;
 }

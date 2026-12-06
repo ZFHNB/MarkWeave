@@ -1,6 +1,11 @@
 import type { Note } from "../types";
 import { stripMarkdown } from "../lib/utils";
 import { tokenize } from "./tokenize";
+import {
+  extractExplicitNoteLinks,
+  resolveNoteLinkTarget,
+  type NoteLinkCandidate,
+} from "../../../workspace/backlinks";
 
 export type GraphEdgeKind = "tag" | "reference" | "similar";
 
@@ -258,16 +263,18 @@ function layoutNodes(
   const maxY = Math.max(...ys);
   const spanX = maxX - minX;
   const spanY = maxY - minY;
-  const padding = 0.1;
+  // 留足上下左右边缘缓冲空间（15%），防止狭长侧栏中首尾节点与标题贴边被裁切
+  const paddingX = 0.15;
+  const paddingY = 0.14;
 
   nodes.forEach((node, index) => {
     node.x =
       spanX > 0.001
-        ? padding + ((points[index].x - minX) / spanX) * (1 - padding * 2)
+        ? paddingX + ((points[index].x - minX) / spanX) * (1 - paddingX * 2)
         : 0.5;
     node.y =
       spanY > 0.001
-        ? padding + ((points[index].y - minY) / spanY) * (1 - padding * 2)
+        ? paddingY + ((points[index].y - minY) / spanY) * (1 - paddingY * 2)
         : 0.5;
   });
 }
@@ -361,6 +368,25 @@ export function buildKnowledgeGraph(notes: Note[]): KnowledgeGraph {
       for (let j = i + 1; j < limited.length; j += 1) {
         addEdge(limited[i].id, limited[j].id, 1.1, "tag", `标签「${tag}」`);
       }
+    }
+  }
+
+  // 用户显式书写的 [[双链]] 与内部 .md 链接：权重高于标题提及，形成真实拓扑
+  const linkCandidates: NoteLinkCandidate[] = visible.map((note) => {
+    const path = note.path ?? null;
+    return {
+      id: note.id,
+      title: noteTitle(note),
+      path,
+      relativePath: path ? (path.replace(/\\/g, "/").split("/").pop() ?? path) : noteTitle(note),
+      content: note.content,
+    };
+  });
+  for (const source of linkCandidates) {
+    for (const link of extractExplicitNoteLinks(source.content.slice(0, MAX_CONTENT_CHARS * 2))) {
+      const target = resolveNoteLinkTarget(link.target, source.path, linkCandidates);
+      if (!target || target.id === source.id) continue;
+      addEdge(source.id, target.id, 2.4, "reference", `双链引用《${target.title}》`);
     }
   }
 

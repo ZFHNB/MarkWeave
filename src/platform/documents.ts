@@ -8,6 +8,15 @@ import {
 export interface DesktopFile {
   path: string;
   content: string;
+  format?: "mw";
+}
+
+export function isMwFile(path?: string): boolean {
+  return /\.mw$/i.test(path ?? "");
+}
+
+export function isMwDocument(doc?: StoredDocument): boolean {
+  return doc?.format === "mw" || isMwFile(doc?.filePath);
 }
 
 export function extractFileName(filePath: string): string {
@@ -67,6 +76,10 @@ export function applyOpenedFile(
       dirty: false,
       updatedAt: timestamp,
     };
+    if (isMwFile(file.path) || file.format === "mw") updatedDoc.format = "mw";
+    else delete updatedDoc.format;
+    if (file.format === "mw" && !isMwFile(file.path)) updatedDoc.inkCompanion = true;
+    else delete updatedDoc.inkCompanion;
     const nextDocuments = documents.map((doc) => (doc.id === existing.id ? updatedDoc : doc));
     return {
       documents: nextDocuments,
@@ -77,6 +90,8 @@ export function applyOpenedFile(
   const baseTitle = extractFileName(file.path);
   const title = uniqueTitle(documents, baseTitle);
   const newDoc = createDocument(title, file.content, now, file.path);
+  if (isMwFile(file.path) || file.format === "mw") newDoc.format = "mw";
+  if (file.format === "mw" && !isMwFile(file.path)) newDoc.inkCompanion = true;
   return {
     documents: [...documents, newDoc],
     activeDocId: newDoc.id,
@@ -110,6 +125,10 @@ export function suggestedSaveName(
   const current = documents.find((doc) => doc.id === activeDocId);
   if (!current || !current.title || !current.title.trim()) {
     return "未命名.md";
+  }
+  if (isMwDocument(current)) {
+    const title = current.title.trim();
+    return isMwFile(title) ? title : `${title.replace(/\.(?:md|markdown|mdown|mkd|txt)$/i, "")}.mw`;
   }
   if (!current.filePath && isNewDocumentTitle(current.title)) {
     return `${current.title}.md`;
