@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { chunkDocument, retrievePassages, type Passage } from "../src/search/passages";
-import { rankHybrid, retrieveHybridPassages } from "../src/search/hybrid";
+import { prepareHybridSearch, rankHybrid, retrieveHybridPassages } from "../src/search/hybrid";
 import { SemanticIndex } from "../src/search/semantic-index";
 
 function part(id: string, content: string): Passage {
@@ -8,6 +8,33 @@ function part(id: string, content: string): Passage {
 }
 
 describe("hybrid passage retrieval", () => {
+  it("reuses a query as the index grows, then recomputes it after switching models", async () => {
+    const first = part("a", "精确搜索");
+    const second = part("b", "相近含义");
+    const engine = { embed: vi.fn(async (texts: string[]) => texts.map(() => new Float32Array([1]))), reset: vi.fn() };
+    const index = new SemanticIndex(engine);
+    const query = vi.spyOn(index, "query");
+    const search = prepareHybridSearch("精确搜索", [first, second], 4, 1, index);
+    expect(search.lexical).toEqual([first]);
+    expect(await search.rank()).toEqual({ hits: [first], hybrid: false });
+    index.setCorpus([[first]]);
+    await vi.waitFor(() => expect(index.snapshot().done).toBe(1));
+    expect(await search.rank()).toEqual({ hits: [first], hybrid: true });
+    index.setCorpus([[first, second]]);
+    await vi.waitFor(() => expect(index.snapshot().done).toBe(2));
+    expect((await search.rank()).hits).toEqual([first, second]);
+    expect(query).toHaveBeenCalledTimes(1);
+    await expect(search.rank(AbortSignal.abort())).rejects.toMatchObject({ name: "AbortError" });
+
+    index.configure({
+      embed: async (texts) => texts.map((text) => new Float32Array([text === second.text ? -1 : 1])),
+      reset: vi.fn(),
+    }, "");
+    await vi.waitFor(() => expect(index.snapshot().done).toBe(2));
+    expect(await search.rank()).toEqual({ hits: [first], hybrid: true });
+    expect(query).toHaveBeenCalledTimes(2);
+  });
+
   it("includes synonymous prose without a matching keyword", () => {
     const passage = part("archive", "磁盘破损时，从云端快照还原文档是最佳办法。");
     const query = "怎样从备份恢复文件";

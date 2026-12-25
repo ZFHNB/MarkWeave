@@ -33,6 +33,7 @@ app.innerHTML = `
         <div class="wm-bar-right">
           <span class="wm-status" id="status" aria-live="polite"></span>
           <button id="retry-save" type="button" hidden>重试保存</button>
+          <button class="wm-icon" id="literature-tools" type="button" title="文献翻译、网页剪藏与 PDF 解析" aria-label="文献工具" disabled>译</button>
           <button class="wm-icon" id="ai-assistant" type="button" aria-label="AI 助手" title="AI 助手">AI</button>
           <button class="wm-icon" id="toggle-archive" type="button" aria-label="归档笔记" title="归档笔记" disabled>🗄</button>
           <button class="wm-icon wm-danger" id="delete-note" type="button" aria-label="删除笔记" title="删除笔记" disabled>🗑</button>
@@ -225,6 +226,34 @@ function createAndOpen(): void {
   els.title.select();
 }
 
+function literatureInput(): import("../src/translation/dialog").LiteratureInput {
+  const note = currentNote();
+  const selection = editor?.getMarkdownSelection();
+  const original = note?.original;
+  return {
+    id: note?.id ?? "empty", title: note?.title ?? "", markdown: note?.content ?? "", selection,
+    pdf: original?.file && /\.pdf$/i.test(original.name) ? { name: original.name, file: original.file } : undefined,
+    tab: original && /\.pdf$/i.test(original.name) && !note?.content.trim() ? "pdf" : "translate",
+    create: (title, content) => {
+      const created = createNote({ title, content });
+      notes = [created, ...notes];
+      els.search.value = "";
+      activeTags = [];
+      writes.schedule(created);
+      renderTags();
+      openNote(created.id);
+      noteView.showNote(true);
+      return created.id;
+    },
+  };
+}
+
+async function literature() {
+  const input = literatureInput();
+  const { openLiterature } = await import("../src/translation/dialog");
+  openLiterature(input);
+}
+
 function pickFile(forNote: string | null = null): void {
   reselectId = forNote;
   els.fileInput.click();
@@ -303,6 +332,12 @@ async function init(): Promise<void> {
 
   editor = new MarkWeaveEditor({
     mountEl: els.mount,
+    onAiSelectionAction: (action, text) => {
+      if (action === "translate") void literature();
+      else if (action === "polish") assistant.ask("请润色以下内容，保留原意。\n" + text);
+      else if (action === "explain") assistant.ask("请解释以下内容。\n" + text);
+      else if (action === "diagram") assistant.ask("请根据以下内容生成 Mermaid 图表。\n" + text);
+    },
     initialMarkdown: currentNote()?.content ?? "",
     onDocChange: (markdown) => {
       const note = currentNote();
@@ -330,6 +365,9 @@ async function init(): Promise<void> {
   renderList();
   els.newNote.disabled = false;
   els.importNote.disabled = false;
+  const tools = document.querySelector<HTMLButtonElement>("#literature-tools")!;
+  tools.disabled = false;
+  tools.addEventListener("click", () => void literature());
   updateActions();
   if (!writes.unsaved) setStatus("就绪");
 
@@ -417,6 +455,19 @@ els.archive.addEventListener("click", () => {
 
 const assistant = bindAssistant(document.querySelector<HTMLButtonElement>("#ai-assistant")!, {
   mount: document.querySelector<HTMLElement>(".wm-shell")!,
+  translation: {
+    current: literatureInput,
+    editTarget: () => {
+      const id = activeId;
+      return id ? editor?.editTarget(() => activeId === id, id) : undefined;
+    },
+    busy: () => false,
+    importFile: () => pickFile(),
+    tools: (tab, onClose) => {
+      const input = literatureInput();
+      void import("../src/translation/dialog").then(({ openLiterature }) => openLiterature({ ...input, tab, onClose }));
+    },
+  },
   getCurrent: () => currentNote() ?? undefined,
   getDocuments: async () => ({ documents: notes.filter((note) => els.showArchived.checked || !note.archived || note.id === activeId) }),
   openDocument: (source, passage) => {

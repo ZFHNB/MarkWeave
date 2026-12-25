@@ -66,4 +66,61 @@ describe("MarkWeave drawing fences", () => {
     expect(doc.child(1).textContent).toBe(payload);
     expect(docToMarkdown(doc)).toContain(`\`\`\`mw-canvas\n${payload}\n\`\`\``);
   });
+
+  it("round-trips P2 free-canvas camera, negative coords, styled objects, and shapes", () => {
+    const freeScene: MwCanvas = {
+      version: 1,
+      id: "free-canvas-1",
+      camera: { x: -320.5, y: -140, zoom: 1.75 },
+      objects: [
+        {
+          id: "s-1",
+          type: "stroke",
+          points: [
+            { x: -200, y: -60, pressure: 0.25 },
+            { x: 1450, y: 920.5, pressure: 0.85 },
+          ],
+          color: "#2599ed",
+          width: 4,
+          opacity: 0.9,
+        },
+        {
+          id: "t-1",
+          type: "text",
+          x: -120,
+          y: 440,
+          text: "负坐标文本对象",
+          color: "#e84d59",
+          fontSize: 16,
+        },
+        {
+          id: "sh-1",
+          type: "shape",
+          kind: "arrow",
+          x1: -50,
+          y1: 20,
+          x2: 240,
+          y2: 180,
+          color: "#16a34a",
+          width: 3,
+        },
+      ],
+    };
+    const serialized = serializeMwCanvas(freeScene);
+    expect(parseMwCanvas(serialized)).toEqual(freeScene);
+    const doc = markdownToDoc(documentWithFence(serialized), schema, allowMwCanvas);
+    expect(doc.child(1).type.name).toBe("mw_canvas");
+    expect(doc.child(1).attrs.scene).toEqual(freeScene);
+    expect(markdownToDoc(docToMarkdown(doc), schema, allowMwCanvas).eq(doc)).toBe(true);
+  });
+
+  it.each([
+    ["camera zoom out of range", JSON.stringify({ ...scene, camera: { x: 0, y: 0, zoom: 99 } })],
+    ["invalid stroke color", JSON.stringify({ ...scene, objects: [{ id: "s1", type: "stroke", points: [{ x: 0, y: 0, pressure: 0.5 }], color: "red" }] })],
+    ["unknown shape kind", JSON.stringify({ ...scene, objects: [{ id: "sh1", type: "shape", kind: "polygon", x1: 0, y1: 0, x2: 10, y2: 10 }] })],
+  ])("preserves P2 fence with %s as literal code block", (_desc, payload) => {
+    expect(parseMwCanvas(payload)).toBeNull();
+    const doc = markdownToDoc(documentWithFence(payload), schema, allowMwCanvas);
+    expect(doc.child(1).type.name).toBe("code_block");
+  });
 });

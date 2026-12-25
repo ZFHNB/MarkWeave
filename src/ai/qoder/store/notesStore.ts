@@ -1,6 +1,6 @@
 import { create } from "zustand";
 import type { Passage, SearchDocument } from "../../../search/passages";
-import type { Citation, Note } from "../types";
+import type { Citation, CiteScope, Note } from "../types";
 
 export interface NoteBridge {
   current: () => SearchDocument | undefined;
@@ -23,6 +23,17 @@ export function toNote(document: SearchDocument, previous?: Note): Note {
     updatedAt: document.updatedAt ?? previous?.updatedAt ?? Date.now(),
     revision: changed ? (previous?.revision ?? 0) + 1 : previous?.revision ?? 1,
   };
+}
+
+// Resolve the same live selection for the chips, picker and next model request.
+// A current-note scope follows tabs until the user edits the selection.
+export function notesForScope(scope: CiteScope, notes: Note[], currentNoteId: string | null): Note[] {
+  if (scope.mode === "current") {
+    const current = notes.find(note => note.id === currentNoteId);
+    return current ? [current] : [];
+  }
+  const selected = new Set(scope.ids);
+  return notes.filter(note => !note.archived && selected.has(note.id));
 }
 
 interface NoteState {

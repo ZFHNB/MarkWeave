@@ -123,42 +123,37 @@ export class SearchSession implements SearchController {
   private refresh(resetIndex: boolean): void {
     this.matches = findMatches(this.view.state.doc, this.query, this.options);
     if (resetIndex || this.activeIndex >= this.matches.length) this.activeIndex = 0;
-    if (this.matches.length > 0) this.scrollToActive();
-    this.dispatchDecorations();
-    this.onChange();
+    this.updateHighlights();
   }
 
-  private dispatchDecorations(): void {
+  private updateHighlights(reveal = true): void {
+    const match = reveal ? this.matches[this.activeIndex] : undefined;
     const tr = this.view.state.tr.setMeta(searchKey, {
       matches: this.matches,
       activeIndex: this.activeIndex,
     });
+    if (match) tr.setSelection(TextSelection.create(tr.doc, match.from, match.to));
     this.view.dispatch(tr);
-  }
 
-  private scrollToActive(): void {
-    const match = this.matches[this.activeIndex];
-    if (!match) return;
-    const view = this.view;
-    view.dispatch(
-      view.state.tr.setSelection(TextSelection.create(view.state.doc, match.from, match.to)).scrollIntoView()
-    );
+    // 查找框持有焦点时 ProseMirror 会跳过选区滚动。直接定位更新后的行内高亮，
+    // 让长段落和表格内的匹配也能进入视口，同时保留输入焦点。
+    if (match) {
+      this.view.dom.querySelector(".md-search-match.is-current")
+        ?.scrollIntoView?.({ block: "center", inline: "nearest", behavior: "instant" });
+    }
+    this.onChange();
   }
 
   next(): void {
     if (this.matches.length === 0) return;
     this.activeIndex = (this.activeIndex + 1) % this.matches.length;
-    this.scrollToActive();
-    this.dispatchDecorations();
-    this.onChange();
+    this.updateHighlights();
   }
 
   previous(): void {
     if (this.matches.length === 0) return;
     this.activeIndex = (this.activeIndex - 1 + this.matches.length) % this.matches.length;
-    this.scrollToActive();
-    this.dispatchDecorations();
-    this.onChange();
+    this.updateHighlights();
   }
 
   replaceCurrent(replacement: string): void {
@@ -166,11 +161,7 @@ export class SearchSession implements SearchController {
     if (!match) return;
     const tr = this.view.state.tr.insertText(replacement, match.from, match.to);
     this.view.dispatch(tr);
-    this.matches = findMatches(this.view.state.doc, this.query, this.options);
-    if (this.activeIndex >= this.matches.length) this.activeIndex = 0;
-    if (this.matches.length > 0) this.scrollToActive();
-    this.dispatchDecorations();
-    this.onChange();
+    this.refresh(false);
   }
 
   replaceAll(replacement: string): void {
@@ -184,8 +175,7 @@ export class SearchSession implements SearchController {
     this.view.dispatch(tr);
     this.matches = findMatches(this.view.state.doc, this.query, this.options);
     this.activeIndex = 0;
-    this.dispatchDecorations();
-    this.onChange();
+    this.updateHighlights(false);
   }
 
   getMatchInfo(): { index: number; total: number } {

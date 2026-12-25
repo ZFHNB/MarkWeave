@@ -8,7 +8,7 @@
   --item-hover-bg-color: rgba(229, 229, 229, 0.6);
   --sidebar-bg-color: #f8f8f8;
   --sidebar-border-color: #e7e7e7;
-  --sidebar-transition-duration: 0.2s;
+  --sidebar-transition-duration: 190ms;
   --monospace: "Lucida Console", Consolas, "Courier New", monospace;
   --font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif;
   --heading-color: #111111;
@@ -58,20 +58,21 @@ html, body {
 
 /* ================= 侧边栏 (Sidebar) ================= */
 .ty-sidebar {
-  width: 260px;
-  min-width: 200px;
-  max-width: 400px;
+  --sidebar-width: 260px;
+  flex: 0 0 var(--sidebar-width);
+  min-width: 0;
   height: 100%;
   background-color: var(--sidebar-bg-color);
   border-right: 1px solid var(--sidebar-border-color);
   display: flex;
   flex-direction: column;
-  transition: margin-left var(--sidebar-transition-duration) ease;
+  transition: translate var(--sidebar-transition-duration) cubic-bezier(.2,.75,.25,1);
   z-index: 10;
 }
 
 .ty-sidebar.collapsed {
-  margin-left: -260px;
+  margin-right: calc(-1 * var(--sidebar-width));
+  translate: -100% 0;
 }
 
 .ty-sidebar-tabs {
@@ -242,21 +243,72 @@ html, body {
   opacity: 0.78;
 }
 
-/* 文档标签页 */
+/* 文档标签页（左右两个标签组，对标 VS Code 的分栏） */
+.ty-tab-groups {
+  display: flex;
+  align-items: stretch;
+  flex: 0 0 auto;
+  width: 100%;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  background: var(--sidebar-bg-color);
+  border-bottom: 1px solid var(--border-color);
+}
+
+.ty-tab-group {
+  display: flex;
+  min-width: 0;
+  flex: 1 1 50%;
+  overflow: hidden;
+}
+
+.ty-tab-group[data-pane="secondary"] {
+  border-left: 1px solid var(--border-color);
+}
+
+.ty-tab-group[hidden] {
+  display: none;
+}
+
+/* 单组时占满整行；分栏时两组各占一半，由分隔条调整 */
+.ty-tab-groups:not(:has(#secondary-tab-group:not([hidden]))) > .ty-tab-group[data-pane="primary"] {
+  flex: 1 1 100%;
+}
+
 .ty-tab-strip {
   display: flex;
   align-items: stretch;
   gap: 1px;
   padding: 0 8px;
+  width: 100%;
+  min-width: 0;
+  flex: 1 1 0%;
   background: var(--sidebar-bg-color);
-  border-bottom: 1px solid var(--border-color);
   overflow-x: auto;
-  scrollbar-width: thin;
-  flex: 0 0 auto;
+  overflow-y: hidden;
+}
+
+.ty-tab-strip::-webkit-scrollbar {
+  height: 5px;
+}
+
+.ty-tab-strip::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.ty-tab-strip::-webkit-scrollbar-thumb {
+  background: rgba(128, 128, 128, 0.36);
+  border-radius: 999px;
+}
+
+.ty-tab-strip:hover::-webkit-scrollbar-thumb {
+  background: rgba(128, 128, 128, 0.62);
 }
 
 .ty-tab {
   display: flex;
+  flex: 0 0 auto;
   align-items: center;
   gap: 6px;
   max-width: 220px;
@@ -292,6 +344,7 @@ html, body {
 }
 
 .ty-tab-close {
+  flex: 0 0 auto;
   width: 16px;
   height: 16px;
   border: none;
@@ -311,21 +364,182 @@ html, body {
   color: var(--text-color);
 }
 
+.ty-tab.is-drop-target {
+  background: color-mix(in srgb, var(--primary-color, #2563eb) 14%, transparent);
+  border-bottom-color: var(--primary-color, #2563eb);
+}
+
+.ty-tab.is-dragging {
+  opacity: 0.55;
+}
+
 .ty-stat-selection {
   color: var(--primary-color);
   margin-left: 6px;
 }
 
 /* 文件树 */
+.ty-files-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 2px 6px 6px;
+  margin-bottom: 4px;
+  border-bottom: 1px solid color-mix(in srgb, var(--border-color) 65%, transparent);
+}
+
+.ty-files-toolbar[hidden] {
+  display: none;
+}
+
+.ty-files-toolbar-label {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--meta-mark-color);
+  letter-spacing: 0.03em;
+  white-space: nowrap;
+}
+
+.ty-files-toolbar-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.ty-file-section-header {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 6px 2px;
+  cursor: pointer;
+  border-radius: 4px;
+  user-select: none;
+}
+
+.ty-file-section-header:hover {
+  background: var(--item-hover-bg-color);
+}
+
+.ty-file-section-header .ty-file-group-title {
+  padding: 2px 0;
+}
+
+.ty-file-folder-row {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 8px;
+  font-size: 12.5px;
+  font-weight: 500;
+  border-radius: 4px;
+  cursor: pointer;
+  color: var(--text-color);
+  user-select: none;
+  position: relative;
+}
+
+.ty-file-folder-row:hover {
+  background-color: var(--item-hover-bg-color);
+}
+
+.ty-file-folder-row:hover .ty-file-row-actions {
+  display: inline-flex;
+}
+
+.ty-file-folder-chevron {
+  width: 12px;
+  flex: 0 0 12px;
+  text-align: center;
+  font-size: 10px;
+  color: var(--meta-mark-color);
+  transition: transform 0.14s ease;
+}
+
+.ty-file-folder-chevron.is-collapsed {
+  transform: rotate(-90deg);
+}
+
+.ty-file-folder-icon {
+  display: inline-flex;
+  align-items: center;
+  color: var(--primary-color, #428bca);
+  opacity: 0.85;
+  flex: 0 0 auto;
+}
+
+.ty-file-folder-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ty-file-folder-badge {
+  font-size: 10.5px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--text-color) 8%, transparent);
+  color: var(--meta-mark-color);
+  font-variant-numeric: tabular-nums;
+}
+
+.ty-file-folder-empty {
+  padding: 5px 12px 5px 30px;
+  font-size: 11.5px;
+  color: var(--meta-mark-color);
+  font-style: italic;
+}
+
+.ty-file-drag-grip {
+  flex: 0 0 auto;
+  font-size: 11px;
+  line-height: 1;
+  letter-spacing: -1px;
+  color: var(--meta-mark-color);
+  opacity: 0;
+  cursor: grab;
+  transition: opacity 0.12s ease;
+}
+
+.ty-file-item:hover .ty-file-drag-grip,
+.ty-file-folder-row:hover .ty-file-drag-grip {
+  opacity: 0.72;
+}
+
+.ty-file-item.is-dragging,
+.ty-file-folder-row.is-dragging {
+  opacity: 0.45;
+}
+
+.ty-file-item.is-drop-before,
+.ty-file-folder-row.is-drop-before {
+  box-shadow: inset 0 2px 0 var(--primary-color, #2563eb);
+}
+
+.ty-file-item.is-drop-after,
+.ty-file-folder-row.is-drop-after {
+  box-shadow: inset 0 -2px 0 var(--primary-color, #2563eb);
+}
+
+.ty-file-folder-row.is-drop-inside,
+.ty-file-folder-empty.is-drop-inside {
+  background: color-mix(in srgb, var(--primary-color, #2563eb) 14%, transparent);
+  outline: 1.5px dashed var(--primary-color, #2563eb);
+  outline-offset: -1px;
+}
+
 .ty-file-item {
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 6px 12px;
+  gap: 7px;
+  padding: 6px 10px;
   font-size: 13px;
   border-radius: 4px;
   cursor: pointer;
   color: var(--text-color);
+  position: relative;
 }
 
 .ty-file-item:hover {
@@ -414,6 +628,179 @@ html, body {
 .ty-editor-body-row > .ty-editor-scroller {
   flex: 1;
   min-width: 0;
+}
+
+/* 分栏：左窄右宽由分隔条拖拽的百分比控制，这里只兜底宽度 */
+.ty-editor-body-row.has-split > .ty-editor-scroller {
+  min-width: 280px;
+}
+
+.ty-editor-body-row > .ty-editor-scroller[hidden] {
+  display: none !important;
+}
+
+/* 分栏关闭时右栏收缩成一条窄落点区：
+   display:none 的元素收不到 drop，「拖标签到右侧分栏」就永远无法触发；
+   保留一条可见的落点带既解决拖拽，也给用户「往这儿拖可以分栏」的提示。 */
+.ty-editor-body-row > .ty-editor-scroller-secondary.is-split-closed {
+  flex: 0 0 10px;
+  min-width: 10px;
+  border-left: 1px dashed transparent;
+  background: transparent;
+  cursor: default;
+}
+
+.ty-editor-body-row > .ty-editor-scroller-secondary.is-split-closed > #write-secondary {
+  display: none;
+}
+
+/* 拖拽标签经过任何落点区时的提示 */
+.ty-tab-strip.is-drop-zone,
+.ty-editor-scroller.is-drop-zone {
+  outline: 2px dashed color-mix(in srgb, var(--primary-color, #2563eb) 55%, transparent);
+  outline-offset: -2px;
+  background: color-mix(in srgb, var(--primary-color, #2563eb) 7%, transparent);
+}
+
+/* 分栏关闭时落点带在拖拽经过时展开提示 */
+body.is-dragging-tab .ty-editor-body-row > .ty-editor-scroller-secondary.is-split-closed {
+  flex-basis: 44px;
+  border-left: 2px dashed color-mix(in srgb, var(--primary-color, #2563eb) 45%, transparent);
+  background: color-mix(in srgb, var(--primary-color, #2563eb) 6%, transparent);
+}
+
+/* 右侧分栏编辑器：自带左侧分隔线，滚动行为与主栏一致 */
+.ty-editor-body-row > .ty-editor-scroller-secondary {
+  border-left: 1px solid var(--border-color);
+}
+
+/* 分栏时两栏正文都收窄，避免右侧被裁切 */
+.ty-editor-body-row.has-split .ty-editor-scroller > #write,
+.ty-editor-body-row.has-split .ty-editor-scroller-secondary > #write-secondary {
+  max-width: none;
+  padding-inline: clamp(18px, 4vw, 48px);
+}
+
+.ty-editor-body-row.has-split .ty-editor-scroller .ProseMirror,
+.ty-editor-body-row.has-split .ty-editor-scroller-secondary .ProseMirror {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+/* 右栏的标签组宽度必须与右栏一致，用同一条左侧分隔线对齐 */
+.ty-tab-groups > .ty-tab-group[data-pane="secondary"] {
+  border-left: 1px solid var(--border-color);
+}
+
+/* 分栏分隔条：一条细窄的可拖拽竖条 */
+.ty-tab-group[data-pane="secondary"] {
+  border-left: 1px solid var(--border-color);
+}
+
+.ty-pane-splitter {
+  flex: 0 0 5px;
+  align-self: stretch;
+  margin: 0 -2px;
+  position: relative;
+  z-index: 8;
+  background: transparent;
+  cursor: col-resize;
+  touch-action: none;
+}
+
+.ty-pane-splitter::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  left: 50%;
+  width: 1px;
+  margin-left: -0.5px;
+  background: var(--border-color);
+  transition: background 0.15s ease, width 0.15s ease;
+}
+
+.ty-pane-splitter:hover::after,
+.ty-pane-splitter:active::after {
+  width: 3px;
+  margin-left: -1.5px;
+  background: var(--primary-color, #2563eb);
+}
+
+.ty-pane-splitter[hidden] {
+  display: none;
+}
+
+/* VS Code 式分栏提示：
+   - 分隔条加宽感应区、悬停高亮、拖动时变蓝；
+   - 两栏交界处用一条明显的分隔线；
+   - 当前活动栏的标签栏底部加 accent 色条。 */
+.ty-pane-splitter {
+  flex-basis: 9px;
+}
+
+.ty-pane-splitter::after {
+  background: var(--border-color);
+}
+
+.ty-pane-splitter:hover::after,
+.ty-pane-splitter.is-dragging::after {
+  width: 4px;
+  margin-left: -2px;
+  background: var(--primary-color, #2563eb);
+}
+
+body.is-resizing-split {
+  cursor: col-resize;
+  user-select: none;
+}
+
+body.is-resizing-split .ty-editor-scroller,
+body.is-resizing-split .ty-tab-strip {
+  pointer-events: none;
+}
+
+/* 活动标签下划线（每个组各自标出当前文档） */
+.ty-tab-group[data-pane="primary"] .ty-tab.active,
+.ty-tab-group[data-pane="secondary"] .ty-tab.active {
+  box-shadow: inset 0 -2px 0 var(--primary-color, #2563eb);
+}
+
+/* 活动组（获得焦点的那一栏）视觉更强：VS Code 里活动组的标签栏更亮，
+   非活动组整体压暗一档，两栏并排时能一眼看出「现在在编辑哪一侧」。 */
+.ty-editor-body-row.has-split .ty-tab-group[data-pane="primary"] .ty-tab,
+.ty-editor-body-row.has-split .ty-tab-group[data-pane="secondary"] .ty-tab {
+  opacity: 0.62;
+  transition: opacity 0.12s ease;
+}
+
+.ty-editor-body-row.has-split:not(.pane-focused-secondary) .ty-tab-group[data-pane="primary"] .ty-tab.active,
+.ty-editor-body-row.has-split.pane-focused-secondary .ty-tab-group[data-pane="secondary"] .ty-tab.active {
+  opacity: 1;
+  font-weight: 600;
+}
+
+.ty-editor-body-row.has-split:not(.pane-focused-secondary) .ty-tab-group[data-pane="secondary"] .ty-tab.active,
+.ty-editor-body-row.has-split.pane-focused-secondary .ty-tab-group[data-pane="primary"] .ty-tab.active {
+  opacity: 0.72;
+}
+
+/* 非活动栏的标题栏略暗，强化「当前工作区」 */
+.ty-editor-body-row.has-split .ty-tab-group[data-pane="secondary"] {
+  filter: saturate(0.85);
+}
+
+/* 右栏标签组：与左栏拉开层级（VS Code 的两个编辑器组） */
+.ty-tab-group[data-pane="secondary"] {
+  background: color-mix(in srgb, var(--sidebar-bg-color) 88%, var(--bg-color));
+}
+
+.ty-editor-body-row.has-split > .ty-editor-scroller-secondary {
+  box-shadow: inset 8px 0 12px -12px #0006;
+}
+
+/* 右侧栏获得焦点时的轻微提示（与左侧的“当前编辑文档”对应） */
+.ty-editor-body-row.pane-focused-secondary > .ty-editor-scroller-secondary {
+  box-shadow: inset 2px 0 0 color-mix(in srgb, var(--primary-color, #2563eb) 45%, transparent);
 }
 
 .ty-pdf-proofing-pane {
@@ -663,6 +1050,50 @@ body.mode-focus .md-focus-block {
 body.mode-typewriter .ty-editor-scroller {
   padding-top: 40vh;
   padding-bottom: 50vh;
+}
+
+/* 左侧索引跳转后的命中段落高亮提示 */
+@keyframes mwSearchHitPulse {
+  0% {
+    background-color: rgba(245, 158, 11, 0.34);
+    box-shadow: inset 4px 0 0 var(--primary-color, #2563eb), 0 0 0 5px rgba(245, 158, 11, 0.22);
+  }
+  100% {
+    background-color: rgba(245, 158, 11, 0.18);
+    box-shadow: inset 4px 0 0 var(--primary-color, #2563eb), 0 0 0 4px rgba(245, 158, 11, 0.1);
+  }
+}
+
+@keyframes mwSearchHitPulseDark {
+  0% {
+    background-color: rgba(56, 189, 248, 0.34);
+    box-shadow: inset 4px 0 0 #38bdf8, 0 0 0 5px rgba(56, 189, 248, 0.24);
+  }
+  100% {
+    background-color: rgba(56, 189, 248, 0.18);
+    box-shadow: inset 4px 0 0 #38bdf8, 0 0 0 4px rgba(56, 189, 248, 0.1);
+  }
+}
+
+.ProseMirror .mw-search-hit-block {
+  background-color: rgba(245, 158, 11, 0.18);
+  box-shadow: inset 4px 0 0 var(--primary-color, #2563eb), 0 0 0 4px rgba(245, 158, 11, 0.1);
+  border-radius: 6px;
+  padding-left: 8px;
+  transition: background-color 0.35s ease, box-shadow 0.35s ease;
+  animation: mwSearchHitPulse 0.65s ease-out;
+}
+
+body:is(.theme-night, [data-markweave-theme="night"]) .ProseMirror .mw-search-hit-block {
+  background-color: rgba(56, 189, 248, 0.18);
+  box-shadow: inset 4px 0 0 #38bdf8, 0 0 0 4px rgba(56, 189, 248, 0.1);
+  animation-name: mwSearchHitPulseDark;
+}
+
+.ProseMirror li.mw-search-hit-block {
+  padding-top: 2px;
+  padding-bottom: 2px;
+  padding-right: 6px;
 }
 
 /* ================= 语法折叠机制 (Inline Syntax Folding) ================= */
@@ -3240,6 +3671,24 @@ body.is-source-mode .md-image-toolbar {
   gap: 8px;
 }
 
+.ty-settings-storage-inline {
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  max-width: 410px;
+  gap: 6px;
+}
+
+.ty-settings-storage-inline .ty-settings-input-wide {
+  width: 210px;
+  flex: 1 1 170px;
+}
+
+.ty-settings-storage-inline .ty-settings-action {
+  padding: 5px 10px;
+  font-size: 12px;
+  white-space: nowrap;
+}
+
 .ty-settings-action {
   padding: 5px 14px;
   font-size: 13px;
@@ -3783,6 +4232,16 @@ body.theme-night .md-table-toolbar-group {
   color: var(--primary-color);
 }
 
+/* 绘图模式下彻底隐藏块手柄与「+」按钮，避免画笔误触 */
+body.is-drawing-mode .md-block-handle,
+body.is-drawing-mode .md-block-add,
+body.is-drawing-mode .md-table-toolbar,
+body.is-drawing-mode .md-fences-toolbar {
+  opacity: 0 !important;
+  pointer-events: none !important;
+  visibility: hidden !important;
+}
+
 body.md-block-dragging {
   cursor: grabbing;
   user-select: none;
@@ -4203,6 +4662,9 @@ textarea:focus-visible,
 /* 下拉菜单 */
 .ty-menu-popup {
   position: fixed;
+  max-height: calc(100dvh - 16px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
   min-width: 200px;
   max-width: 320px;
   padding: 5px;

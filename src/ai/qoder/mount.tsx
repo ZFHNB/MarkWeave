@@ -68,10 +68,10 @@ export function mountAssistant(button: HTMLButtonElement, options: AssistantOpti
   window.addEventListener("resize", resize);
   resize();
   const initial = useUiStore.getState();
-  host.style.setProperty("--ai-width", `${initial.aiWidth}px`);
+  options.mount.style.setProperty("--ai-width", `${initial.aiWidth}px`);
   setPanelOpen(initial.aiOpen);
   useUiStore.subscribe((state, old) => {
-    if (state.aiWidth !== old.aiWidth) host.style.setProperty("--ai-width", `${state.aiWidth}px`);
+    if (state.aiWidth !== old.aiWidth) options.mount.style.setProperty("--ai-width", `${state.aiWidth}px`);
     if (state.settingsOpen && !old.settingsOpen) {
       if (options.openSettings) {
         options.openSettings();
@@ -87,12 +87,19 @@ export function mountAssistant(button: HTMLButtonElement, options: AssistantOpti
       request?.abort();
     }
   });
-  root.render(<AiPanel />);
+  const render = () => root.render(<AiPanel translation={options.translation} />);
+  render();
   // 首次使用才创建宿主，先提交收起布局，以便第一次展开也能过渡。
   void host.offsetWidth;
   void useAiStore.getState().refreshProvider();
   return {
     toggle: () => useUiStore.getState().setAiOpen(!useUiStore.getState().aiOpen),
+    translate: () => {
+      const ui = useUiStore.getState();
+      ui.setAiTab("translation");
+      ui.setAiOpen(true);
+      render();
+    },
     ask: (prompt: string) => {
       const ui = useUiStore.getState();
       if (!ui.aiOpen) ui.setAiOpen(true);
@@ -110,6 +117,7 @@ export function mountAssistant(button: HTMLButtonElement, options: AssistantOpti
       queueMicrotask(() => {
         syncQueued = false;
         syncCurrentNote();
+        if (useUiStore.getState().aiTab === "translation") render();
       });
     },
   };

@@ -9,15 +9,18 @@ import { ChatTab } from "./ChatTab";
 import { KnowledgeGraphTab } from "./KnowledgeGraphTab";
 import { RelatedTab } from "./RelatedTab";
 import { SummaryTab } from "./SummaryTab";
+import { TranslationTab, type TranslationHost } from "./TranslationTab";
 
 const TABS: Array<{ id: AiTab; label: string }> = [
   { id: "chat", label: "对话" },
+  { id: "translation", label: "文献翻译" },
   { id: "related", label: "相关笔记" },
   { id: "graph", label: "图谱" },
   { id: "summary", label: "摘要" },
 ];
 
-export function AiPanel() {
+export function AiPanel({ translation }: { translation: TranslationHost }) {
+  const open = useUiStore(state => state.aiOpen);
   const aiTab = useUiStore((state) => state.aiTab);
   const setAiTab = useUiStore((state) => state.setAiTab);
   const setAiOpen = useUiStore((state) => state.setAiOpen);
@@ -79,6 +82,7 @@ export function AiPanel() {
       </div>
       <div key={aiTab} className="ai-tab-content min-h-0 flex-1" role="tabpanel" aria-label={TABS.find((tab) => tab.id === aiTab)?.label}>
         {aiTab === "chat" ? <ChatTab /> : null}
+        {aiTab === "translation" && open ? <TranslationTab host={translation} /> : null}
         {aiTab === "related" ? <RelatedTab /> : null}
         {aiTab === "graph" ? <KnowledgeGraphTab /> : null}
         {aiTab === "summary" ? <SummaryTab /> : null}

@@ -49,6 +49,47 @@ export function rankHybrid(
   return results;
 }
 
+/** 仅在同一次搜索内复用关键词结果和向量分数。索引分批更新时仍会读取最新的段落向量。 */
+export function prepareHybridSearch(
+  query: string,
+  passages: readonly Passage[],
+  limit: number,
+  perDocument: number,
+  index = semanticIndex,
+) {
+  const lexical = retrievePassages(query, passages, limit, perDocument);
+  const fallback = { hits: lexical, hybrid: false };
+  let cached: { generation: number; vector: Float32Array; scores: WeakMap<Float32Array, number> } | undefined;
+
+  async function rank(signal?: AbortSignal) {
+    signal?.throwIfAborted();
+    if (!limit || !normalizeSearch(query) || index.snapshot().phase === "unavailable") return fallback;
+    const generation = index.generation;
+    if (cached?.generation !== generation) {
+      if (!passages.some((passage) => index.vector(passage))) return fallback;
+      const vector = await index.query(query, signal);
+      signal?.throwIfAborted();
+      if (!vector || generation !== index.generation) return fallback;
+      cached = { generation, vector, scores: new WeakMap() };
+    }
+    const { vector, scores } = cached;
+    const semantic: { passage: Passage; score: number }[] = [];
+    for (const passage of passages) {
+      const candidate = index.vector(passage);
+      if (!candidate) continue;
+      let score = scores.get(candidate);
+      if (score === undefined) {
+        score = cosine(vector, candidate);
+        scores.set(candidate, score);
+      }
+      semantic.push({ passage, score });
+    }
+    if (!semantic.length) return fallback;
+    return { hits: rankHybrid(query, lexical, semantic, limit, perDocument), hybrid: true };
+  }
+  return { lexical, rank };
+}
+
 export async function retrieveHybridPassages(
   query: string,
   passages: readonly Passage[],
@@ -58,19 +99,5 @@ export async function retrieveHybridPassages(
   index = semanticIndex,
 ): Promise<{ hits: Passage[]; hybrid: boolean }> {
   signal?.throwIfAborted();
-  const lexical = retrievePassages(query, passages, limit, perDocument);
-  if (!normalizeSearch(query) || !passages.length || index.snapshot().phase === "unavailable") {
-    return { hits: lexical, hybrid: false };
-  }
-
-  const indexed = passages.flatMap((passage) => {
-    const vector = index.vector(passage);
-    return vector ? [{ passage, vector }] : [];
-  });
-  if (!indexed.length) return { hits: lexical, hybrid: false };
-  const vector = await index.query(query, signal);
-  signal?.throwIfAborted();
-  if (!vector || !limit) return { hits: lexical, hybrid: false };
-  const semantic = indexed.map(({ passage, vector: candidate }) => ({ passage, score: cosine(vector, candidate) }));
-  return { hits: rankHybrid(query, lexical, semantic, limit, perDocument), hybrid: true };
+  return prepareHybridSearch(query, passages, limit, perDocument, index).rank(signal);
 }

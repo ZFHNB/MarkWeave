@@ -163,13 +163,14 @@ body.theme-night .mw-ai-host {
   font-family: var(--font-sans);
   color: var(--text-primary);
   user-select: text;
-  transition: margin-right var(--sidebar-transition-duration) ease, visibility 0s;
+  transition: translate var(--sidebar-transition-duration, 190ms) cubic-bezier(.2,.75,.25,1), visibility 0s;
 }
 .mw-ai-host:not(.is-open) {
-  margin-right: calc(-1 * var(--ai-width));
+  margin-left: calc(-1 * var(--ai-width));
+  translate: 100% 0;
   visibility: hidden;
   pointer-events: none;
-  transition-delay: 0s, var(--sidebar-transition-duration);
+  transition-delay: 0s, var(--sidebar-transition-duration, 190ms);
 }
 .mw-ai-host .app-ai { min-height: 0; }
 .mw-ai-host [data-tour="ai-tabs"] { min-height: 38px; }
@@ -191,16 +192,25 @@ body.theme-night .mw-ai-host {
 .theme-night .mw-ai-settings [data-tone="success"] { color: #6ecf9f; }
 .theme-night .mw-ai-settings [data-tone="error"] { color: #f18a8a; }
 
+/* 两侧同时展开时给正文留出操作空间，避免窄窗口里 AI 开关被挤出屏幕。 */
+@media (min-width: 780px) and (max-width: 1049px) {
+  .ty-sidebar:not(.collapsed) ~ .mw-ai-host {
+    position: absolute;
+    inset: 43px 0 0 auto;
+    height: auto;
+    margin-left: 0;
+    box-shadow: -8px 8px 22px #07152912;
+  }
+}
 @media (max-width: 779px) {
   .mw-ai-host {
     position: fixed;
-    inset: 38px 0 0;
+    inset: 43px 0 0;
     width: auto;
     height: auto;
     z-index: 1200;
-    transition-property: transform, visibility;
   }
-  .mw-ai-host:not(.is-open) { margin-right: 0; transform: translateX(100%); }
+  .mw-ai-host:not(.is-open) { margin-left: 0; }
   .mw-ai-host .app-ai { width: 100%; }
   .mw-ai-host .panel-resizer { display: none; }
   .mw-ai-host [role=tablist] { overflow-x: auto; }

@@ -6,6 +6,7 @@ export interface SaveFilePayload {
   sourceDocumentPath?: string;
   suggestedName?: string;
   defaultDirectory?: string;
+  defaultMwDir?: string;
   uniqueSuggestedName?: boolean;
 }
 
@@ -59,6 +60,11 @@ interface MineruParseResult {
 
 export interface MarkWeaveDesktopAPI {
   isDesktop?: boolean;
+  titleBar?: {
+    setDark: (dark: boolean) => void;
+    popup: (id: string, x: number, y: number) => Promise<boolean | undefined>;
+    onMenuTitles: (callback: (items: { id: string; label: string }[]) => void) => () => void;
+  };
   startModelRequest?: (request: { id: string; url: string; key: string; body?: string }) => Promise<{
     status: number; contentType: string | null; hasBody: boolean;
   }>;
@@ -70,7 +76,8 @@ export interface MarkWeaveDesktopAPI {
   cancelEmbeddingModel?: (id: string) => Promise<void>;
   removeEmbeddingModel?: (id: string) => Promise<void>;
   writeModelKey?: (credential: { endpoint: string; key: string; kind?: "embedding" }) => Promise<void>;
-  openFile: (options?: { pdfOnly?: boolean }) => Promise<OpenFileResult | null>;
+  openFile: (options?: { pdfOnly?: boolean; literature?: boolean }) => Promise<OpenFileResult | null>;
+  saveTranslation?: (payload: { source?: string; title: string; content: string; saveAs?: boolean }) => Promise<SaveFileResult | null>;
   /**
    * 取拖入文件的磁盘路径。
    *
@@ -134,9 +141,24 @@ export interface MarkWeaveDesktopAPI {
   getInfo?: () => Promise<AppInfo>;
   setLanguage?: (language: string) => Promise<boolean>;
   listCustomThemes?: () => Promise<CustomThemePayload[]>;
-  writeHistory?: (payload: { path: string; content: string }) => Promise<{ path: string } | null>;
+  writeHistory?: (payload: { path: string; content: string; sourcePath?: string }) => Promise<{ path: string } | null>;
   listHistory?: (dir: string) => Promise<string[]>;
   removeHistory?: (payload: { dir: string; names: string[] }) => Promise<number>;
+  getStorageConfig?: () => Promise<{
+    defaultMwDir: string;
+    backupDir: string;
+    customDefaultMwDir: string;
+    customBackupDir: string;
+    defaults: { defaultMwDir: string; backupDir: string };
+  }>;
+  setStorageConfig?: (patch: { customDefaultMwDir?: string; customBackupDir?: string }) => Promise<{
+    defaultMwDir: string;
+    backupDir: string;
+    customDefaultMwDir: string;
+    customBackupDir: string;
+    defaults: { defaultMwDir: string; backupDir: string };
+  }>;
+  openStorageDirectory?: (dir: string) => Promise<{ ok: boolean; path: string | null }>;
   chooseDirectory?: () => Promise<string | null>;
   openThemesFolder?: () => Promise<{ path: string | null }>;
   onMenuAction: (callback: (action: string) => void) => () => void;

@@ -113,20 +113,17 @@ export function markdownToDoc(
     return schema.nodes.doc.createAndFill() || schema.node("doc", null, [schema.node("paragraph")]);
   }
 
-  // 0. 保护表格单元格里的转义管道符。
+  // 解析前的源码保护：只处理绘图围栏（mw-canvas / mw-ink）。
   //
-  // GFM 表格里写 `\|` 表示"单元格内的字面竖线"。markdown-it 的表格插件
-  // 会先按未转义的 | 切分列，`\|` 若原样传入，会把一个单元格拆成两个，
-  // 导致列数错乱、序列化时多余列被丢弃（数据丢失）。
-  // 这里换成占位符，解析完成后再还原。
-  const PIPE_PLACEHOLDER = "MWPIPEESCAPEDPLACEHOLDER";
-  // 注意正则要匹配「反斜杠 + 竖线」两个字符：\\\| → \|
+  // 旧版这里还有两条整篇源码的盲替换：
+  //   1. `\|` → 占位符（防止表格列被错误切分）
+  //   2. `$$...$$` → 占位 div（块级公式）
+  // 两者都不感知代码块、行内代码、HTML、引用/列表前缀与转义，会把代码里的
+  // `\|\` / `$$` 改写掉（静默数据损坏）。现在：
+  //   - 表格的 `\|` 交给 markdown-it 原生 `escapedSplit` 处理（已实测正确）；
+  //   - 块级公式交给 typora-block-rules 里的 `math_block` 块级规则（见该文件）。
   const parser = currentParser();
-  const { markdown, payloads } = protectDrawingFences(markdownText, parser, (source) => {
-    return source.replace(/\\\|/g, PIPE_PLACEHOLDER).replace(/\$\$([\s\S]*?)\$\$/g, (_match, formula) => {
-      return `<div data-math-block="true" data-formula="${encodeURIComponent(formula.trim())}"></div>`;
-    });
-  });
+  const { markdown, payloads } = protectDrawingFences(markdownText, parser, (source) => source);
   let processed = markdown;
 
   // 1.1 引用式链接：提取定义，并插入占位块以保留定义节点
@@ -139,19 +136,6 @@ export function markdownToDoc(
   const renderedHTML = parser.render(processed);
   const tempDiv = document.createElement("div");
   tempDiv.innerHTML = renderedHTML;
-
-  // 2.0 还原被保护的转义管道符（见上方 PIPE_PLACEHOLDER 的说明）。
-  // 解析阶段它们用占位符躲过了列切分，这里再变回普通竖线；
-  // 序列化时 serializeInlines 会自动补回转义。
-  if (renderedHTML.includes(PIPE_PLACEHOLDER)) {
-    tempDiv.querySelectorAll("*").forEach((el) => {
-      el.childNodes.forEach((node) => {
-        if (node.nodeType === Node.TEXT_NODE && node.nodeValue?.includes(PIPE_PLACEHOLDER)) {
-          node.nodeValue = node.nodeValue.split(PIPE_PLACEHOLDER).join("|");
-        }
-      });
-    });
-  }
 
   // 2.1 标记引用式链接，便于序列化时写回 [text][id]
   annotateReferenceLinks(tempDiv, references, processed);
@@ -307,10 +291,8 @@ export function withDocumentInk(markdown: string, ink: MwDocumentInk): string {
   return body.trim() ? body + "\n\n" + metadata : metadata;
 }
 
-/**
- * 将 ProseMirror Document AST 序列化回标准 Markdown (复刻 Typora toMark())
- */
-export function docToMarkdown(doc: PMNode, options?: { includeDocumentInk?: boolean; keepEmptyDocumentInk?: boolean }): string {
+/** 先保留顶层块的边界，供正文输出和源码位置映射共用。 */
+function serializeBlocks(doc: PMNode): string[] {
   const result: string[] = [];
 
   function serializeNode(node: PMNode, depth = 0): string {
@@ -646,6 +628,12 @@ export function docToMarkdown(doc: PMNode, options?: { includeDocumentInk?: bool
     node.forEach((child) => {
       if (child.isText) {
         let piece = child.text || "";
+        // 字面 `$$` 必须转义写出，否则再次解析会被块级公式规则吞掉
+        // （用户在正文里打出的「$$」保存后变成公式，属于静默数据损坏）。
+        // 但**代码（行内代码 / 代码块）里的文本必须逐字保真**，所以只在非 code
+        // mark 的文本上转义；转义符只加在 `$$` 前，不影响 `$5` 这类金额写法。
+        const isCode = child.marks.some((m) => m.type.name === "code");
+        if (!isCode) piece = piece.replace(/\$\$/g, "\\$\\$");
         if (inTable) piece = piece.replace(/\|/g, "\\|");
         if (piece) pieces.push({ text: piece, marks: child.marks as any[] });
         return;
@@ -694,14 +682,24 @@ export function docToMarkdown(doc: PMNode, options?: { includeDocumentInk?: bool
   doc.forEach((child) => {
     result.push(serializeNode(child));
   });
+  return result;
+}
 
+const BLOCK_SEPARATOR = "\n\n";
+
+function joinBlocks(blocks: string[]): string {
+  const joined = blocks.join(BLOCK_SEPARATOR);
+  return joined.trim() === "" ? "" : joined;
+}
+
+export function docToMarkdown(doc: PMNode, options?: { includeDocumentInk?: boolean; keepEmptyDocumentInk?: boolean }): string {
+  const result = serializeBlocks(doc);
   const ink = getDocumentInk(doc) ?? (options?.keepEmptyDocumentInk ? { version: 1 as const, strokes: [] } : null);
   if (ink && options?.includeDocumentInk !== false) {
     const bodyEnd = result.findLastIndex((block) => block !== "") + 1;
-    return withDocumentInk(result.slice(0, bodyEnd).join("\n\n"), ink);
+    return withDocumentInk(result.slice(0, bodyEnd).join(BLOCK_SEPARATOR), ink);
   }
-  const joined = result.join("\n\n");
-  return joined.trim() === "" ? "" : joined;
+  return joinBlocks(result);
 }
 
 /**
@@ -716,34 +714,26 @@ export interface BlockSpan {
   end: number;
 }
 
-export function blockSpans(doc: PMNode): BlockSpan[] {
-  // 偏移必须落在「整篇序列化结果」上，不能逐块单独序列化再累加：
-  // 表格行、列表项在单块与整篇输出中的换行方式不同，累加会越偏越多。
-  // 这里用单块长度做预估，再在实际文本上校正到最近的块边界。
-  const full = docToMarkdown(doc, { includeDocumentInk: false });
-  const spans: BlockSpan[] = [];
+export function markdownWithBlockSpans(doc: PMNode): { markdown: string; spans: BlockSpan[] } {
+  const blocks = serializeBlocks(doc);
+  const markdown = joinBlocks(blocks);
   let cursor = 0;
-
-  doc.forEach((child) => {
-    const estimated = docToMarkdown(child.type.schema.node("doc", null, [child])).length;
-    let end = Math.min(cursor + estimated, full.length);
-    // 切分点若没落在块分隔处，往后找最近的 "\n\n"（块边界）
-    if (end < full.length) {
-      const nextBlank = full.indexOf("\n\n", cursor);
-      if (nextBlank !== -1 && Math.abs(nextBlank - end) <= Math.max(8, estimated * 0.5)) {
-        end = nextBlank;
-      }
-    }
-    spans.push({ start: cursor, end });
-    cursor = Math.min(end + 2, full.length);
+  const spans = blocks.map((block) => {
+    if (!markdown) return { start: 0, end: 0 };
+    const start = cursor;
+    const end = start + block.length;
+    cursor = end + BLOCK_SEPARATOR.length;
+    return { start, end };
   });
+  return { markdown, spans };
+}
 
-  return spans;
+export function blockSpans(doc: PMNode): BlockSpan[] {
+  return markdownWithBlockSpans(doc).spans;
 }
 /** 取某块在整篇序列化结果中的文本（供调用方显示/校验） */
 export function blockSpanText(doc: PMNode, index: number): string {
-  const spans = blockSpans(doc);
-  const full = docToMarkdown(doc, { includeDocumentInk: false });
+  const { markdown, spans } = markdownWithBlockSpans(doc);
   const span = spans[index];
-  return span ? full.slice(span.start, span.end) : "";
+  return span ? markdown.slice(span.start, span.end) : "";
 }

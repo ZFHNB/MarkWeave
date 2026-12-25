@@ -95,6 +95,12 @@ export function normalizeThemeId(value: unknown): string {
   return BUILT_IN_THEMES.some((theme) => theme.id === value) ? value : "default";
 }
 
+/** 经典排版支持两种配色。固定配色的样式表只在匹配时加载，保留用户的排版偏好。 */
+export function effectiveEditorTheme(id: string, isNight: boolean): string {
+  const theme = getTheme(id);
+  return theme.dark === isNight ? theme.id : "default";
+}
+
 /**
  * 显式写出每个主题的 URL：Vite 只能静态分析字面量形式的 `new URL(...)`，
  * 动态拼接路径会导致样式表不被打包。

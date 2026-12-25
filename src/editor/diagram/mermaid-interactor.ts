@@ -1625,7 +1625,20 @@ export class MermaidInteractor {
     let inside = { ...port };
     if (horizontal) inside.x = node.currentX + node.bbox.x + node.bbox.width / 2;
     else inside.y = node.currentY + node.bbox.y + node.bbox.height / 2;
-    const contains = (point: Point) => shape.isPointInFill(matrix.transformPoint({
+    // DOMMatrix 本身没有 transformPoint（那是旧 SVGMatrix 的非标准扩展）。
+    // 标准写法是用 DOMPoint.matrixTransform；缺失时退回手工矩阵乘法，
+    // 避免相关错误把直角/圆角连线渲染整体打断。
+    const transformPoint = (point: Point): DOMPointInit => {
+      if (typeof DOMPoint !== "undefined" && typeof DOMPoint.prototype.matrixTransform === "function") {
+        return new DOMPoint(point.x, point.y).matrixTransform(matrix);
+      }
+      // 2D 仿射：(a, b, c, d, e, f)
+      return {
+        x: matrix.a * point.x + matrix.c * point.y + matrix.e,
+        y: matrix.b * point.x + matrix.d * point.y + matrix.f,
+      };
+    };
+    const contains = (point: Point) => shape.isPointInFill(transformPoint({
       x: point.x - node.currentX,
       y: point.y - node.currentY,
     }));

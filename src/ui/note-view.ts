@@ -7,6 +7,7 @@ import { currentEditorLink, isSupportedEditorLink, setEditorLink, toggleInlineMa
 import { schema } from "../editor/schema";
 import type { OriginalPreview, OriginalPreviewContent } from "../workspace/imported-source";
 import { promptDialog, toast } from "./components";
+import { workspaceIcon, type WorkspaceIcon } from "./workspace-icons";
 
 interface NoteViewOptions {
   controls: HTMLElement;
@@ -41,11 +42,12 @@ const quote: Command = (state, dispatch, view) =>
     ? lift(state, dispatch)
     : wrapIn(schema.nodes.blockquote)(state, dispatch, view);
 
-function makeButton(label: string, text = label): HTMLButtonElement {
+function makeButton(label: string, icon?: WorkspaceIcon): HTMLButtonElement {
   const button = document.createElement("button");
   button.type = "button";
   button.className = "mw-note-control";
-  button.textContent = text;
+  if (icon) button.append(workspaceIcon(icon));
+  else button.textContent = label;
   button.title = label;
   button.setAttribute("aria-label", label);
   return button;
@@ -86,10 +88,10 @@ export class NoteView {
     this.formats.setAttribute("role", "group");
     this.formats.setAttribute("aria-label", "笔记格式");
     const marks = [
-      ["strong", "加粗", "B"],
-      ["em", "斜体", "I"],
-      ["strike", "删除线", "S"],
-      ["code", "行内代码", "</>"],
+      ["strong", "加粗", "Bold"],
+      ["em", "斜体", "Italic"],
+      ["strike", "删除线", "Strikethrough"],
+      ["code", "行内代码", "Code"],
     ] as const;
     for (const [name, label, content] of marks) {
       const mark = schema.marks[name];
@@ -99,7 +101,7 @@ export class NoteView {
       });
       button.dataset.noteMark = name;
     }
-    const link = makeButton("链接", "↗");
+    const link = makeButton("链接", "Link2");
     link.addEventListener("mousedown", (event) => event.preventDefault());
     link.addEventListener("click", () => void this.editLink());
     this.formatButtons.push({
@@ -124,16 +126,16 @@ export class NoteView {
     });
     this.formats.append(this.headings);
 
-    this.addFormat("引用", "❝", quote, (state) => Boolean(findAncestor(state.selection.$from, schema.nodes.blockquote)));
-    this.addFormat("项目列表", "• ☰", toggleList(schema.nodes.bullet_list), (state) => Boolean(findAncestor(state.selection.$from, schema.nodes.bullet_list)));
-    this.addFormat("编号列表", "1 ☰", toggleList(schema.nodes.ordered_list), (state) => Boolean(findAncestor(state.selection.$from, schema.nodes.ordered_list)));
+    this.addFormat("引用", "Quote", quote, (state) => Boolean(findAncestor(state.selection.$from, schema.nodes.blockquote)));
+    this.addFormat("项目列表", "List", toggleList(schema.nodes.bullet_list), (state) => Boolean(findAncestor(state.selection.$from, schema.nodes.bullet_list)));
+    this.addFormat("编号列表", "ListOrdered", toggleList(schema.nodes.ordered_list), (state) => Boolean(findAncestor(state.selection.$from, schema.nodes.ordered_list)));
 
     controls.append(this.modes, this.formats);
     this.updateControls();
   }
 
-  private addFormat(label: string, text: string, command: Command, isActive: (state: EditorState) => boolean): HTMLButtonElement {
-    const button = makeButton(label, text);
+  private addFormat(label: string, icon: WorkspaceIcon, command: Command, isActive: (state: EditorState) => boolean): HTMLButtonElement {
+    const button = makeButton(label, icon);
     button.addEventListener("mousedown", (event) => event.preventDefault());
     button.addEventListener("click", () => this.runFormat(command));
     this.formatButtons.push({ button, command, isActive });

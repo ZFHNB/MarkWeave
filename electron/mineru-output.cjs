@@ -27,7 +27,7 @@ function markdownPriority(name) {
 }
 
 /** Read only Markdown and image entries. No archive path is extracted directly. */
-function extractMineruZip(buffer) {
+function extractMineruZip(buffer, maxEntryBytes = MAX_ENTRY_BYTES) {
   let eocd = -1;
   for (let index = buffer.length - 22; index >= Math.max(0, buffer.length - 65557); index--) {
     if (buffer.readUInt32LE(index) === 0x06054b50
@@ -56,7 +56,7 @@ function extractMineruZip(buffer) {
     if (offset > eocd) throw new Error("MinerU 结果包的 ZIP 目录已损坏");
     if (name && !entries.has(name) && (/\.md$/i.test(name) || imagePath(name))) {
       entries.set(name, () => {
-        if ((flags & 1) || (method !== 0 && method !== 8) || size > MAX_ENTRY_BYTES
+        if ((flags & 1) || (method !== 0 && method !== 8) || size > maxEntryBytes
           || localOffset + 30 > eocd || buffer.readUInt32LE(localOffset) !== 0x04034b50) {
           throw new Error(`无法读取 MinerU 结果包文件：${name}`);
         }
@@ -148,6 +148,7 @@ function rewriteMineruImages(markdown, images, prefix) {
       return null;
     }
     used.add(image);
+    if (typeof prefix === "function") return prefix(image);
     const urlPath = image.split("/").map((part) =>
       encodeURIComponent(part).replace(/[!'()*]/g, (char) => `%${char.charCodeAt(0).toString(16)}`)
     ).join("/");
@@ -176,6 +177,66 @@ function withOriginalSource(markdown, sourcePath) {
   return `---\n${source}\n---\n\n${clean}`;
 }
 
+// Use blank continuation cells for spans. Never guess missing columns, drop
+// nested content or expand an unbounded span from a remote document.
+function mineruGrid(body) {
+  const source = body.split(/<\/tr>\s*<tr>/i);
+  if (source.length < 2 || source.length > 4096) return;
+  const grid = source.map(() => []);
+  let area = 0;
+  for (const [y, row] of source.entries()) {
+    let x = 0, offset = 0;
+    for (const m of row.matchAll(/<(td|th)((?:\s+(?:rowspan|colspan)="\d{1,3}")*)>([^<>]*)<\/\1>/gi)) {
+      if (row.slice(offset, m.index).trim()) return;
+      offset = m.index + m[0].length;
+      const height = Number(m[2].match(/rowspan="(\d+)"/i)?.[1] ?? 1);
+      const width = Number(m[2].match(/colspan="(\d+)"/i)?.[1] ?? 1);
+      while (grid[y][x] !== undefined) x++;
+      area += height * width;
+      if (!height || !width || height + y > grid.length || x + width > 128 || area > 32768) return;
+      for (let r = y; r < y + height; r++) {
+        for (let c = x; c < x + width; c++) {
+          if (grid[r][c] !== undefined) return;
+          grid[r][c] = "";
+        }
+      }
+      grid[y][x] = m[3].trim().replace(/&amp;/gi, "&").replace(/\|/g, "\\|");
+      x += width;
+    }
+    if (row.slice(offset).trim()) return;
+  }
+  if (grid[0].length >= 2 && grid.every(row => row.length === grid[0].length && !row.includes(undefined))) return grid;
+}
+
+// MinerU emits ordinary tables as a single HTML line. The editor renders GFM tables.
+function normalizeMineruTables(markdown) {
+  if (!/<table>/i.test(markdown)) return markdown;
+  const eol = markdown.includes("\r\n") ? "\r\n" : "\n";
+  const lines = markdown.split(eol);
+  let fence = "";
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    if (fence) {
+      if (line.trim().startsWith(fence)) fence = "";
+      continue;
+    }
+    const opening = /^ {0,3}(`{3,}|~{3,})/.exec(line);
+    if (opening) { fence = opening[1]; continue; }
+    if (i === 0 && line.trim() === "---") { fence = "---"; continue; }
+    const table = /^ {0,3}<table>\s*<tr>(.*)<\/tr>\s*<\/table>\s*$/i.exec(line);
+    if (!table) continue;
+    const rows = mineruGrid(table[1]);
+    if (!rows) continue;
+    const width = rows[0].length;
+    rows.splice(1, 0, Array(width).fill("---"));
+    const result = rows.map(row => "| " + row.join(" | ") + " |");
+    if (lines[i - 1]?.trim()) result.unshift("");
+    if (lines[i + 1]?.trim()) result.push("");
+    lines[i] = result.join(eol);
+  }
+  return lines.join(eol);
+}
+
 /** Save the assets before publishing the Markdown. A repeat import receives a new name. */
 async function saveMineruOutput(result, inputPath, targetPath, { overwrite = false } = {}) {
   if (!path.isAbsolute(targetPath) || !/\.(?:md|markdown|mdown|mkd)$/i.test(targetPath)) {
@@ -198,7 +259,7 @@ async function saveMineruOutput(result, inputPath, targetPath, { overwrite = fal
         await fs.writeFile(target, await result.images.get(image)(), { flag: "wx" });
       }
     }
-    const markdown = withOriginalSource(output.markdown, inputPath);
+    const markdown = withOriginalSource(normalizeMineruTables(output.markdown), inputPath);
     if (overwrite) {
       stagedFile = path.join(directory, `.${path.basename(targetPath)}.${randomUUID()}.tmp`);
       await fs.writeFile(stagedFile, markdown, { flag: "wx" });
@@ -240,4 +301,4 @@ async function copyMineruAssets(markdown, sourceDocumentPath, targetDocumentPath
   }
 }
 
-module.exports = { buildMineruLocalArgs, copyMineruAssets, extractMineruZip, readLocalMineruOutput, rewriteMineruImages, saveMineruOutput };
+module.exports = { buildMineruLocalArgs, copyMineruAssets, extractMineruZip, normalizeMineruTables, readLocalMineruOutput, rewriteMineruImages, saveMineruOutput };

@@ -138,6 +138,74 @@ function footnoteRefRule(state: any, silent: boolean): boolean {
 
 const appliedBlockInstances = new WeakSet<object>();
 
+/**
+ * 块级公式 `$$...$$` 的真正解析器。
+ *
+ * 早期版本在 markdownToDoc 里用一条盲正则 `/\\$\\$([\\s\\S]*?)\\$\\$/g` 对整段
+ * 源码做替换，完全不感知围栏代码块、行内代码、HTML 块、引用/列表前缀与转义，
+ * 于是代码里的 `$$` 会被改写成占位 div（静默数据损坏），任意两个 `$$` 还会跨块
+ * 惰性配对、把中间内容吞进 data-formula。
+ *
+ * 改成 markdown-it 的块级规则后，解析顺序天然保证正确性：
+ * table / code / fence / blockquote / list / html_block 等规则先消费整块，
+ * 本规则只在它们之后、paragraph 之前运行，因此只可能命中真正的块级公式。
+ * 块引用与列表内容由 markdown-it 内部再次交给 block 规则处理，所以 `> $$` 也正常。
+ */
+function mathBlockRule(state: any, startLine: number, endLine: number, silent: boolean): boolean {
+  if (startLine >= endLine) return false;
+  const start = state.bMarks[startLine] + state.tShift[startLine];
+  const max = state.eMarks[startLine];
+  const firstLine = state.src.slice(start, max);
+
+  // 行首必须是 $$；且不属于缩进代码块（4 空格及以上）。
+  if (!firstLine.startsWith("$$")) return false;
+  if (state.sCount[startLine] - state.blkIndent >= 4) return false;
+
+  // 单行写法：$$formula$$（闭合 $$ 之后只允许空白）
+  const single = /^\$\$(.+?)\$\$\s*$/.exec(firstLine);
+  let formula: string;
+  let nextLine: number;
+
+  if (single) {
+    formula = single[1];
+    nextLine = startLine + 1;
+  } else {
+    const lines: string[] = [];
+    const afterOpening = firstLine.slice(2);
+    if (afterOpening.trim()) lines.push(afterOpening);
+    let ln = startLine + 1;
+    let closed = false;
+    while (ln < endLine) {
+      const s = state.bMarks[ln] + state.tShift[ln];
+      const e = state.eMarks[ln];
+      const raw = state.src.slice(s, e);
+      // 闭合行：以 $$ 结尾（允许其后空白）
+      const closing = /\$\$\s*$/.exec(raw);
+      if (closing) {
+        lines.push(raw.slice(0, closing.index));
+        closed = true;
+        ln++;
+        break;
+      }
+      lines.push(raw);
+      ln++;
+    }
+    // 未闭合时退回普通段落，避免把后文全部当成公式吞掉。
+    if (!closed) return false;
+    formula = lines.join("\n");
+    nextLine = ln;
+  }
+
+  if (silent) return true;
+  const token = state.push("math_block_fence", "div", 0);
+  token.block = true;
+  token.markup = "$$";
+  token.content = formula;
+  token.map = [startLine, nextLine];
+  state.line = nextLine;
+  return true;
+}
+
 export function applyTyporaBlockRules(md: MdLike): MdLike {
   if (appliedBlockInstances.has(md)) return md;
   appliedBlockInstances.add(md);
@@ -145,10 +213,18 @@ export function applyTyporaBlockRules(md: MdLike): MdLike {
     alt: ["paragraph", "reference", "blockquote", "list"],
   });
   md.block.ruler.before("paragraph", "typora_toc", tocRule);
+  md.block.ruler.before("paragraph", "typora_math_block", mathBlockRule, {
+    alt: ["paragraph", "reference", "blockquote", "list"],
+  });
   md.block.ruler.before("reference", "typora_footnote_definition", footnoteDefinitionRule, {
     alt: ["paragraph", "reference"],
   });
   md.inline.ruler.before("link", "typora_footnote_ref", footnoteRefRule);
+
+  md.renderer.rules.math_block_fence = (tokens, idx) => {
+    const formula = tokens[idx].content || "";
+    return `<div data-math-block="true" data-formula="${encodeURIComponent(formula.trim())}"></div>\n`;
+  };
 
   md.renderer.rules.yaml_frontmatter = (tokens, idx) => {
     const content = tokens[idx].meta?.content || "";

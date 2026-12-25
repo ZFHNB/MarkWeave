@@ -44,8 +44,8 @@ const FLOWCHART_LABEL_STYLES = `
     text-align: center;
   }
   path.flowchart-link.edge-pattern-solid {
-    stroke-dasharray: none;
-    stroke-dashoffset: 0;
+    stroke-dasharray: none !important;
+    stroke-dashoffset: 0 !important;
   }
 `;
 

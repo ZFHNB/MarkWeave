@@ -22,11 +22,11 @@ async function availableDocumentPath(directory, name) {
   }
 }
 
-async function writeUniqueDocument(directory, name, content, inkBackup) {
+async function writeUniqueDocument(directory, name, content, inkBackup, backupDir = "") {
   while (true) {
     const target = await availableDocumentPath(directory, name);
     try {
-      if (inkBackup) await writeDocumentContent(target, content, inkBackup, { exclusive: true });
+      if (inkBackup) await writeDocumentContent(target, content, inkBackup, { exclusive: true, backupDir });
       else await fs.writeFile(target, content, { encoding: "utf8", flag: "wx" });
       return target;
     } catch (error) {
@@ -35,12 +35,14 @@ async function writeUniqueDocument(directory, name, content, inkBackup) {
   }
 }
 
-async function saveDocumentFile(payload, showSaveDialog, fallbackDirectory) {
+async function saveDocumentFile(payload, showSaveDialog, fallbackDirectory, storageOptions = {}) {
   const content = payload.content ?? "";
   const isMw = payload.format === "mw";
+  const backupDir = typeof storageOptions.backupDir === "string" ? storageOptions.backupDir : "";
+
   if (payload.path) {
     if (isMw && path.extname(payload.path).toLowerCase() !== ".mw") return null;
-    await writeDocumentContent(payload.path, content, payload.inkBackup);
+    await writeDocumentContent(payload.path, content, payload.inkBackup, { backupDir });
     return { path: payload.path };
   }
 
@@ -48,17 +50,36 @@ async function saveDocumentFile(payload, showSaveDialog, fallbackDirectory) {
   const name = isMw && path.extname(suggested).toLowerCase() !== ".mw"
     ? `${path.parse(suggested).name}.mw`
     : suggested;
-  let defaultPath = isMw && payload.sourceDocumentPath && path.isAbsolute(payload.sourceDocumentPath)
-    ? path.join(path.dirname(payload.sourceDocumentPath), name)
-    : name;
-  if (payload.uniqueSuggestedName) {
+
+  const preferredMwDir =
+    isMw
+      ? (typeof payload.defaultMwDir === "string" && path.isAbsolute(payload.defaultMwDir)
+          ? payload.defaultMwDir
+          : typeof storageOptions.defaultMwDir === "string" && path.isAbsolute(storageOptions.defaultMwDir)
+          ? storageOptions.defaultMwDir
+          : "")
+      : "";
+
+  let defaultPath = name;
+  if (isMw && preferredMwDir) {
+    await fs.mkdir(preferredMwDir, { recursive: true }).catch(() => {});
+    defaultPath = payload.uniqueSuggestedName
+      ? await availableDocumentPath(preferredMwDir, name)
+      : path.join(preferredMwDir, name);
+  } else if (isMw && payload.sourceDocumentPath && path.isAbsolute(payload.sourceDocumentPath)) {
+    defaultPath = path.join(path.dirname(payload.sourceDocumentPath), name);
+  } else if (payload.uniqueSuggestedName) {
     const preferred = payload.defaultDirectory;
     const directory = typeof preferred === "string" && path.isAbsolute(preferred) &&
       (await fs.stat(preferred).catch(() => null))?.isDirectory()
       ? preferred
       : fallbackDirectory;
     defaultPath = await availableDocumentPath(directory, name);
+  } else if (typeof payload.defaultDirectory === "string" && path.isAbsolute(payload.defaultDirectory) &&
+      (await fs.stat(payload.defaultDirectory).catch(() => null))?.isDirectory()) {
+    defaultPath = path.join(payload.defaultDirectory, name);
   }
+
   const selected = await showSaveDialog({
     title: "保存文档",
     defaultPath,
@@ -75,11 +96,35 @@ async function saveDocumentFile(payload, showSaveDialog, fallbackDirectory) {
   const chosenName = path.basename(selected.filePath).toLowerCase();
   if (payload.uniqueSuggestedName && (chosenName === path.basename(defaultPath).toLowerCase() ||
       chosenName === name.toLowerCase())) {
-    const target = await writeUniqueDocument(path.dirname(selected.filePath), name, content, payload.inkBackup);
+    const target = await writeUniqueDocument(path.dirname(selected.filePath), name, content, payload.inkBackup, backupDir);
     return { path: target };
   }
-  await writeDocumentContent(selected.filePath, content, payload.inkBackup);
+  await writeDocumentContent(selected.filePath, content, payload.inkBackup, { backupDir });
   return { path: selected.filePath };
 }
 
-module.exports = { saveDocumentFile };
+// Derive the automatic destination here. The renderer can never choose a
+// replacement path, even when a second translation finishes at the same time.
+async function saveTranslation({ source, content, title, saveAs }, showSaveDialog) {
+  if (typeof content !== "string" || !content.trim()) throw new Error("译文为空");
+  if (source && (typeof source !== "string" || !path.isAbsolute(source) || !/\.(?:md|markdown|mdown|mkd|mw|txt)$/i.test(source))) {
+    throw new Error("无效的原文路径");
+  }
+  const stem = path.parse(source || title || "文献").name.replace(/[\\/:*?"<>|\r\n]/g, "-") || "文献";
+  const name = stem + "-译文.md";
+  if (saveAs || !source) {
+    const selected = await showSaveDialog({
+      title: "另存译文（自动避开重名）", defaultPath: name,
+      filters: [{ name: "Markdown 文件", extensions: ["md"] }],
+    });
+    if (selected.canceled || !selected.filePath) return null;
+    if (!/\.md$/i.test(selected.filePath)) throw new Error("请使用 Markdown 扩展名");
+    const target = selected.filePath;
+    if (source) await copyMineruAssets(content, source, target);
+    return { path: await writeUniqueDocument(path.dirname(target), path.basename(target), content) };
+  }
+  if (!(await fs.stat(source)).isFile()) throw new Error("原文不存在");
+  return { path: await writeUniqueDocument(path.dirname(source), name, content) };
+}
+
+module.exports = { saveDocumentFile, saveTranslation };

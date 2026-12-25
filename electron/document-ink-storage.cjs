@@ -5,36 +5,91 @@ const { COPYFILE_EXCL } = require("node:fs").constants;
 const path = require("node:path");
 const { createHash } = require("node:crypto");
 const { setTimeout: wait } = require("node:timers/promises");
+const { boundFolderNameForDocument, normalizeBindingPath } = require("./storage-config.cjs");
 
 const saves = new Map();
 const missing = (error) => error.code === "ENOENT";
 const renameRetryDelays = [15, 40, 85, 160];
 const sharingErrors = new Set(["EPERM", "EBUSY", "EACCES"]);
 
-function inkBackupPaths(filePath) {
-  if (!path.isAbsolute(filePath) || !/\.(?:md|markdown|mdown|mkd|txt|mw)$/i.test(filePath)) return null;
-  const directory = path.join(path.dirname(filePath), ".markweave-history");
+function documentCompanionNames(filePath) {
   const name = path.basename(filePath);
   const stem = name.length <= 200
     ? name
     : name.slice(0, 168) + "-" + createHash("sha256").update(name).digest("hex").slice(0, 16);
   return {
-    directory,
-    markdown: path.join(directory, stem + ".saved.md"),
-    annotated: path.join(directory, stem + (/\.mw$/i.test(filePath) ? ".saved.mw" : ".mw")),
+    markdownName: stem + ".saved.md",
+    annotatedName: stem + (/\.mw$/i.test(filePath) ? ".saved.mw" : ".mw"),
   };
 }
 
-async function readInkCompanion(filePath) {
-  if (typeof filePath !== "string" || /\.mw$/i.test(filePath)) return null;
-  const names = inkBackupPaths(filePath);
-  if (!names) return null;
-  try {
-    return await fs.readFile(names.annotated, "utf8");
-  } catch (error) {
-    if (missing(error)) return null;
-    throw error;
+function legacyInkBackupPaths(filePath) {
+  if (!path.isAbsolute(filePath) || !/\.(?:md|markdown|mdown|mkd|txt|mw)$/i.test(filePath)) return null;
+  const directory = path.join(path.dirname(filePath), ".markweave-history");
+  const { markdownName, annotatedName } = documentCompanionNames(filePath);
+  return {
+    directory,
+    markdown: path.join(directory, markdownName),
+    annotated: path.join(directory, annotatedName),
+  };
+}
+
+function inkBackupPaths(filePath, options = {}) {
+  if (!path.isAbsolute(filePath) || !/\.(?:md|markdown|mdown|mkd|txt|mw)$/i.test(filePath)) return null;
+  const customRoot = options && typeof options.backupDir === "string" ? options.backupDir.trim() : "";
+  if (customRoot && path.isAbsolute(customRoot)) {
+    const directory = path.join(customRoot, boundFolderNameForDocument(filePath));
+    const { markdownName, annotatedName } = documentCompanionNames(filePath);
+    return {
+      directory,
+      markdown: path.join(directory, markdownName),
+      annotated: path.join(directory, annotatedName),
+      bindingMetaPath: path.join(directory, "binding.json"),
+    };
   }
+  return legacyInkBackupPaths(filePath);
+}
+
+async function writeBindingMetadata(names, filePath) {
+  if (!names?.bindingMetaPath) return;
+  await fs.mkdir(names.directory, { recursive: true });
+  await fs.writeFile(
+    names.bindingMetaPath,
+    JSON.stringify(
+      {
+        version: 1,
+        sourcePath: filePath,
+        canonicalPath: normalizeBindingPath(filePath),
+        updatedAt: new Date().toISOString(),
+      },
+      null,
+      2
+    ),
+    "utf8"
+  );
+}
+
+async function readInkCompanion(filePath, options = {}) {
+  if (typeof filePath !== "string" || /\.mw$/i.test(filePath)) return null;
+  const primary = inkBackupPaths(filePath, options);
+  if (!primary) return null;
+  try {
+    return await fs.readFile(primary.annotated, "utf8");
+  } catch (error) {
+    if (!missing(error)) throw error;
+  }
+  // 无损兼容旧版在 .md 同级 .markweave-history 下生成的伴生文件
+  if (primary.bindingMetaPath) {
+    const legacy = legacyInkBackupPaths(filePath);
+    if (legacy && legacy.annotated !== primary.annotated) {
+      try {
+        return await fs.readFile(legacy.annotated, "utf8");
+      } catch (error) {
+        if (!missing(error)) throw error;
+      }
+    }
+  }
+  return null;
 }
 
 async function replaceInkFile(from, to) {
@@ -43,6 +98,11 @@ async function replaceInkFile(from, to) {
       await fs.rename(from, to);
       return;
     } catch (error) {
+      if (error.code === "EXDEV") {
+        await fs.copyFile(from, to);
+        await fs.unlink(from);
+        return;
+      }
       const delay = renameRetryDelays[attempt];
       if (delay === undefined || process.platform !== "win32" || !sharingErrors.has(error.code)) throw error;
       // A reader may briefly hold the destination open without sharing delete access on Windows.
@@ -51,8 +111,8 @@ async function replaceInkFile(from, to) {
   }
 }
 
-async function commitInkFiles(filePath, content, backup, exclusive) {
-  const names = inkBackupPaths(filePath);
+async function commitInkFiles(filePath, content, backup, exclusive, options = {}) {
+  const names = inkBackupPaths(filePath, options);
   if (!names || typeof backup.markdown !== "string" || typeof backup.annotated !== "string") {
     throw new TypeError("Invalid document ink backup");
   }
@@ -82,6 +142,7 @@ async function commitInkFiles(filePath, content, backup, exclusive) {
       else await replaceInkFile(entry.next, entry.target);
       committed.push(entry);
     }
+    await writeBindingMetadata(names, filePath);
   } catch (error) {
     const errors = [error];
     for (const entry of committed.reverse()) {
@@ -123,10 +184,10 @@ async function queueDocumentWrite(paths, write) {
   }
 }
 
-function writeDocumentContent(filePath, content, backup, { exclusive = false } = {}) {
+function writeDocumentContent(filePath, content, backup, { exclusive = false, backupDir = "" } = {}) {
   return queueDocumentWrite([filePath], async () => {
     await fs.mkdir(path.dirname(filePath), { recursive: true });
-    if (backup) await commitInkFiles(filePath, content, backup, exclusive);
+    if (backup) await commitInkFiles(filePath, content, backup, exclusive, { backupDir });
     else await fs.writeFile(filePath, content, "utf8");
   });
 }
@@ -145,19 +206,40 @@ async function checkRenameTarget(from, to, source) {
   if (target && !same) throw Object.assign(new Error("目标文件已存在"), { code: "EEXIST" });
 }
 
-function renameDocumentWithInk(from, to) {
+async function moveFileAcrossDevices(from, to) {
+  try {
+    await fs.rename(from, to);
+  } catch (error) {
+    if (error.code === "EXDEV") {
+      await fs.copyFile(from, to);
+      await fs.unlink(from);
+      return;
+    }
+    throw error;
+  }
+}
+
+function renameDocumentWithInk(from, to, options = {}) {
   return queueDocumentWrite([from, to], async () => {
     const source = await fs.lstat(from, { bigint: true });
     await checkRenameTarget(from, to, source);
-    const oldNames = source.isFile() ? inkBackupPaths(from) : null;
-    const newNames = oldNames ? inkBackupPaths(to) : null;
+    const oldNames = source.isFile() ? inkBackupPaths(from, options) : null;
+    const legacyOldNames = source.isFile() && oldNames?.bindingMetaPath ? legacyInkBackupPaths(from) : null;
+    const newNames = oldNames ? inkBackupPaths(to, options) : null;
     const moves = [];
     if (oldNames && newNames) {
       for (const kind of ["annotated", "markdown"]) {
-        const oldPath = oldNames[kind];
+        let oldPath = oldNames[kind];
+        let stat = oldPath === newNames[kind] ? null : await statIfPresent(oldPath);
+        if (!stat?.isFile() && legacyOldNames) {
+          const legacyStat = await statIfPresent(legacyOldNames[kind]);
+          if (legacyStat?.isFile()) {
+            oldPath = legacyOldNames[kind];
+            stat = legacyStat;
+          }
+        }
         const newPath = newNames[kind];
-        const stat = oldPath === newPath ? null : await statIfPresent(oldPath);
-        if (!stat?.isFile()) continue;
+        if (!stat?.isFile() || oldPath === newPath) continue;
         await checkRenameTarget(oldPath, newPath, stat);
         moves.push([oldPath, newPath]);
       }
@@ -166,14 +248,17 @@ function renameDocumentWithInk(from, to) {
     const moved = [];
     try {
       for (const [oldPath, newPath] of moves) {
-        await fs.rename(oldPath, newPath);
+        await moveFileAcrossDevices(oldPath, newPath);
         moved.push([oldPath, newPath]);
       }
       await fs.rename(from, to);
+      if (moves.length && newNames) {
+        await writeBindingMetadata(newNames, to);
+      }
     } catch (error) {
       for (const [oldPath, newPath] of moved.reverse()) {
         try {
-          await fs.rename(newPath, oldPath);
+          await moveFileAcrossDevices(newPath, oldPath);
         } catch (restoreError) {
           console.error("恢复笔迹备份文件名失败:", restoreError);
         }
@@ -183,4 +268,10 @@ function renameDocumentWithInk(from, to) {
   });
 }
 
-module.exports = { readInkCompanion, writeDocumentContent, renameDocumentWithInk, inkBackupPaths };
+module.exports = {
+  inkBackupPaths,
+  legacyInkBackupPaths,
+  readInkCompanion,
+  renameDocumentWithInk,
+  writeDocumentContent,
+};

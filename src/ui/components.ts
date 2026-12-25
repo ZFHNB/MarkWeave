@@ -20,14 +20,15 @@ function focusables(root: HTMLElement): HTMLElement[] {
 /** 把焦点限制在对话框内（Tab / Shift+Tab 循环），Esc 关闭 */
 function trapFocus(container: HTMLElement, onEscape: () => void): () => void {
   const handler = (event: KeyboardEvent) => {
+    // E.g. model settings opened from the translation dialog. Only the top dialog owns Esc/Tab.
+    if (event.key !== "Escape" && event.key !== "Tab") return;
+    if (Array.from(document.querySelectorAll(".ty-modal-overlay")).at(-1) !== container) return;
     if (event.key === "Escape") {
       event.preventDefault();
       event.stopPropagation();
       onEscape();
       return;
     }
-    if (event.key !== "Tab") return;
-
     const items = focusables(container);
     if (items.length === 0) return;
 
@@ -569,6 +570,9 @@ export function openMenuAt(
   anchor?.classList.add("ty-menu-anchor-active");
 
   // 定位：一级菜单贴在按钮左下，二级菜单紧邻父项右侧展开
+  if (menuLevel === 0 && anchor?.closest(".ty-header-bar")) {
+    menu.style.maxHeight = `calc(100dvh - ${rect.bottom + 12}px)`;
+  }
   const menuRect = menu.getBoundingClientRect();
   let left = align === "end" ? rect.right + 2 : rect.left;
   let top = align === "end" ? rect.top - 4 : rect.bottom + 4;

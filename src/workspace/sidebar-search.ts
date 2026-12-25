@@ -1,6 +1,6 @@
 import { normalizeSearch, searchPreview } from "../search/fuzzy";
-import { chunkDocument, retrievePassages, searchTerms, type DocumentScope, type Passage } from "../search/passages";
-import { retrieveHybridPassages } from "../search/hybrid";
+import { chunkDocument, searchTerms, type DocumentScope, type Passage } from "../search/passages";
+import { prepareHybridSearch } from "../search/hybrid";
 import { semanticIndex, semanticStatusText } from "../search/semantic-index";
 import { quickOpen, type FlatFile } from "./file-tree";
 
@@ -44,7 +44,7 @@ export function mergeSearchResults(files: readonly FlatFile[], passages: readonl
 interface SidebarSearchOptions {
   getFiles: () => FlatFile[];
   load: (signal: AbortSignal) => Promise<DocumentScope>;
-  pick: (result: SearchResult) => void;
+  pick: (result: SearchResult, query?: string) => void;
 }
 
 const MATCH_ICONS = {
@@ -63,6 +63,7 @@ export class SidebarSearch {
   private readonly status: HTMLElement;
   private readonly list: HTMLElement;
   private readonly files: HTMLElement;
+  private readonly filesToolbar: HTMLElement | null;
   private readonly options: SidebarSearchOptions;
   private modeName: "keyword" | "hybrid" = "hybrid";
   private results: SearchResult[] = [];
@@ -84,6 +85,7 @@ export class SidebarSearch {
     this.status = container.querySelector<HTMLElement>("#sidebar-search-status")!;
     this.list = container.querySelector<HTMLElement>("#sidebar-search-list")!;
     this.files = container.querySelector<HTMLElement>("#file-list-items")!;
+    this.filesToolbar = container.querySelector<HTMLElement>("#files-toolbar");
 
     const edited = () => {
       this.activeIndex = 0;
@@ -111,7 +113,7 @@ export class SidebarSearch {
         this.list.children[this.activeIndex]?.scrollIntoView?.({ block: "nearest" });
       } else if (event.key === "Enter" && this.results.length) {
         event.preventDefault();
-        this.options.pick(this.results[this.activeIndex]);
+        this.pickResult(this.results[this.activeIndex]);
       }
     });
     this.mode.addEventListener("click", () => {
@@ -149,6 +151,14 @@ export class SidebarSearch {
     if (this.visible && !this.composing && this.input.value.trim()) this.refresh(true);
   }
 
+  private pickResult(result: SearchResult): void {
+    const query = this.input.value.trim();
+    const highlighted = result.passage
+      ? { ...result, passage: { ...result.passage, highlight: true } }
+      : result;
+    this.options.pick(highlighted, query || undefined);
+  }
+
   private renderMode(): void {
     const hybrid = this.modeName === "hybrid";
     this.modeIcon.innerHTML = MATCH_ICONS[this.modeName];
@@ -166,6 +176,7 @@ export class SidebarSearch {
     const query = this.input.value.trim();
     const active = this.visible && Boolean(query);
     this.files.hidden = active;
+    if (this.filesToolbar) this.filesToolbar.hidden = active;
     this.resultsPanel.hidden = !active;
     this.input.setAttribute("aria-expanded", String(active));
     this.clearButton.hidden = !this.input.value;
@@ -197,7 +208,8 @@ export class SidebarSearch {
       const render = (hits: Passage[], status: string) =>
         this.render(query, mergeSearchResults(names, hits, query), status, skippedText);
       if (mixed) semanticIndex.setCorpus(byDocument);
-      const lexical = retrievePassages(query, passages, PASSAGE_LIMIT, 2);
+      const search = prepareHybridSearch(query, passages, PASSAGE_LIMIT, 2);
+      const { lexical } = search;
       render(lexical, mixed ? semanticStatusText(semanticIndex.snapshot()) : "");
       if (!mixed) return;
 
@@ -226,7 +238,7 @@ export class SidebarSearch {
         rankedAt = done;
         lastPhase = phase;
         try {
-          const { hits, hybrid } = await retrieveHybridPassages(query, passages, PASSAGE_LIMIT, 2, signal);
+          const { hits, hybrid } = await search.rank(signal);
           signal.throwIfAborted();
           if (version !== semanticIndex.generation) return;
           const state = semanticIndex.snapshot();
@@ -302,7 +314,7 @@ export class SidebarSearch {
       row.addEventListener("click", () => {
         this.activeIndex = index;
         this.updateActive();
-        this.options.pick(result);
+        this.pickResult(result);
       });
       fragment.append(row);
     });

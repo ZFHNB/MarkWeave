@@ -39,15 +39,16 @@ export function prepareRagMessages(
   for (const chunk of chunks) {
     const note = noteMap.get(chunk.noteId);
     if (!note) continue;
-    const header = `[片段 ${usedChunks.length + 1}] 笔记《${note.title}》${
+    const header = `[片段 ${usedChunks.length + 1}] 笔记《${note.title.slice(0, 180) || "未命名笔记"}》${
       chunk.sourcePage ? `（第 ${chunk.sourcePage} 页）` : ""
     }\n`;
-    const remaining = MAX_CONTEXT_CHARS - context.length - header.length;
-    if (remaining < 120) break;
-    let body = chunk.text.trim();
-    if (body.length > remaining) body = `${body.slice(0, remaining)}…`;
-    context += `${header}${body}\n\n`;
-    usedChunks.push(chunk);
+    const remaining = MAX_CONTEXT_CHARS - context.length - header.length - 2;
+    if (remaining <= 0) break;
+    const clipped = chunk.text.length > remaining;
+    if (clipped && remaining < 120) break;
+    const body = clipped ? chunk.text.slice(0, remaining - 1).replace(/[\uD800-\uDBFF]$/, "") : chunk.text;
+    context += header + body + (clipped ? "…" : "") + "\n\n";
+    usedChunks.push(clipped ? { ...chunk, text: body, end: chunk.start + body.length } : chunk);
   }
 
   const recent = history
@@ -63,7 +64,7 @@ export function prepareRagMessages(
     ...recent,
     {
       role: "user",
-      content: `以下是可用的笔记片段：\n\n${context.trim()}\n\n---\n问题：${question}`,
+      content: `用户问题\n${question}\n\n【引用资料开始】\n${context.trim()}\n【引用资料结束】`,
     },
   ];
 

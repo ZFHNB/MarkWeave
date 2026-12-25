@@ -98,9 +98,19 @@ function chatContent(payload: unknown): string {
 }
 
 // Streaming decoder based on Qoder's OpenAI-compatible provider.
-export async function* readChatResponse(response: Response): AsyncGenerator<string> {
+export async function* readChatResponse(response: Response, requireComplete = false, record?: (usage: unknown) => void): AsyncGenerator<string> {
+  let finished = false;
+  function decode(payload: unknown) {
+    if (record) record((payload as { usage?: unknown })?.usage);
+    if (requireComplete) {
+      const reason = (payload as { choices?: { finish_reason?: string }[] })?.choices?.[0]?.finish_reason;
+      if (reason && reason !== "stop") throw new Error("模型输出不完整，请重试。");
+      if (reason === "stop") finished = true;
+    }
+    return chatContent(payload);
+  }
   if (response.headers.get("content-type")?.includes("application/json")) {
-    yield chatContent(await response.json());
+    yield decode(await response.json());
     return;
   }
   if (!response.body) throw new Error("模型服务未返回可读取的响应。");
@@ -126,10 +136,13 @@ export async function* readChatResponse(response: Response): AsyncGenerator<stri
         } catch {
           throw new Error("模型返回了无效的流式数据。");
         }
-        const content = chatContent(payload);
+        const content = decode(payload);
         if (content) yield content;
       }
-      if (done) return;
+      if (done) {
+        if (requireComplete && !finished) throw new Error("模型连接中断，未收到完整响应。");
+        return;
+      }
     }
   } finally {
     await reader.cancel().catch(() => undefined);
@@ -137,7 +150,7 @@ export async function* readChatResponse(response: Response): AsyncGenerator<stri
   }
 }
 
-export async function* streamModel(config: ModelConfig, messages: ChatMessage[], signal: AbortSignal): AsyncGenerator<string> {
+export async function* streamModel(config: ModelConfig, messages: ChatMessage[], signal: AbortSignal, requireComplete = false, metering?: { maxTokens: number; record: (usage: unknown) => void }): AsyncGenerator<string> {
   const endpoint = modelEndpoint(config.endpoint);
   const model = config.model.trim();
   if (!model) throw new Error("请填写模型名称。");
@@ -146,7 +159,8 @@ export async function* streamModel(config: ModelConfig, messages: ChatMessage[],
   try {
     response = await requestModel(endpoint, {
       key: config.key,
-      body: JSON.stringify({ model, messages, stream: true, ...config.reasoning }),
+      body: JSON.stringify({ model, messages, stream: true, ...config.reasoning,
+        ...(metering ? { max_tokens: metering.maxTokens, stream_options: { include_usage: true } } : {}) }),
       signal: requestSignal,
     });
   } catch {
@@ -159,5 +173,5 @@ export async function* streamModel(config: ModelConfig, messages: ChatMessage[],
     if (response.status === 429) throw new Error("模型服务请求过于频繁或额度不足。");
     throw new Error(`模型请求失败（HTTP ${response.status}），请检查接口地址和模型名。`);
   }
-  yield* readChatResponse(response);
+  yield* readChatResponse(response, requireComplete, metering?.record);
 }

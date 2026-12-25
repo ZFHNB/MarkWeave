@@ -6,7 +6,7 @@ import type {
   Note,
   RelatedNote,
 } from "../types";
-import { syncCurrentNote, useNotesStore } from "./notesStore";
+import { notesForScope, syncCurrentNote, useNotesStore } from "./notesStore";
 import { useSettingsStore } from "./settingsStore";
 import { uid, toErrorText } from "../lib/utils";
 import {
@@ -21,7 +21,7 @@ import {
   prepareRagMessages,
   prepareSummaryMessages,
 } from "../ai/rag";
-import { conversationHistory, relatedNotes, retrieveConversationChunks } from "../ai/retrieval";
+import { conversationHistory, relatedNotes, retrieveConversationChunks, retrieveModelChunks } from "../ai/retrieval";
 import { boundedChatHistory, loadChatHistory, saveChatHistory } from "./chat-history";
 
 export type SummaryLength = "short" | "medium" | "long";
@@ -77,19 +77,10 @@ let relatedToken = 0;
 let summaryToken = 0;
 let providerToken = 0;
 
-function visibleNotes(): Note[] {
-  return useNotesStore.getState().notes.filter((note) => !note.archived);
-}
-
 function citeNotes(scope: CiteScope): Note[] {
   syncCurrentNote();
-  if (scope.mode === "current") {
-    const current = useNotesStore.getState();
-    const note = current.notes.find((n) => n.id === current.currentNoteId);
-    return note ? [note] : [];
-  }
-  const wanted = new Set(scope.ids);
-  return visibleNotes().filter((note) => wanted.has(note.id));
+  const { notes, currentNoteId } = useNotesStore.getState();
+  return notesForScope(scope, notes, currentNoteId);
 }
 
 function appendAssistantPatch(
@@ -195,7 +186,8 @@ export const useAiStore = create<AiState>()((set, get) => {
 
       set({ chatPhase: "retrieving" });
       const recent = conversationHistory(history, scoped);
-      const chunks = await retrieveConversationChunks(trimmed, scoped, recent, controller.signal);
+      const retrieve = provider.kind === "demo" ? retrieveConversationChunks : retrieveModelChunks;
+      const chunks = await retrieve(trimmed, scoped, recent, controller.signal);
       if (!isCurrent()) return;
 
       // 本地模式：若提问属于「总结/概览/大纲」类指令，直接桥接本地抽取式摘要引擎并返回可点击引用
@@ -338,12 +330,8 @@ export const useAiStore = create<AiState>()((set, get) => {
 
     addCiteNote: (noteId) => {
       const scope = get().citeScope;
-      if (scope.mode === "notes") {
-        if (scope.ids.includes(noteId)) return;
-        get().setCiteScope({ mode: "notes", ids: [...scope.ids, noteId] });
-        return;
-      }
-      get().setCiteScope({ mode: "notes", ids: [noteId] });
+      const ids = scope.mode === "notes" ? scope.ids : citeNotes(scope).map(note => note.id);
+      if (!ids.includes(noteId)) get().setCiteScope({ mode: "notes", ids: [...ids, noteId] });
     },
 
     refreshProvider: async (probe = false) => {

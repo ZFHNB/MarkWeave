@@ -13,6 +13,11 @@ export interface EditorBehaviorSettings {
   restoreSession: boolean;
   /** 代码块自动换行：长行折行而不是横向滚动 */
   codeWrap: boolean;
+  /**
+   * 手指绘图：开启后单指可落墨（默认关闭，手指用于滚动与选择）。
+   * 参考 Drawboard 的「Touch to Annotate」——笔负责书写，手指负责导航。
+   */
+  touchDraw: boolean;
 }
 
 export const DEFAULT_EDITOR_BEHAVIOR: EditorBehaviorSettings = {
@@ -20,6 +25,7 @@ export const DEFAULT_EDITOR_BEHAVIOR: EditorBehaviorSettings = {
   autoLink: true,
   restoreSession: true,
   codeWrap: false,
+  touchDraw: false,
 };
 
 export function normalizeEditorBehavior(raw: unknown): EditorBehaviorSettings {
@@ -32,6 +38,7 @@ export function normalizeEditorBehavior(raw: unknown): EditorBehaviorSettings {
     autoLink: pick(input.autoLink, DEFAULT_EDITOR_BEHAVIOR.autoLink),
     restoreSession: pick(input.restoreSession, DEFAULT_EDITOR_BEHAVIOR.restoreSession),
     codeWrap: pick(input.codeWrap, DEFAULT_EDITOR_BEHAVIOR.codeWrap),
+    touchDraw: pick(input.touchDraw, DEFAULT_EDITOR_BEHAVIOR.touchDraw),
   };
 }
 

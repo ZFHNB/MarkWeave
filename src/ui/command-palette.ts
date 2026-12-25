@@ -7,13 +7,15 @@ export interface CommandItem {
   keywords?: string[];
   shortcut?: string;
   run: () => void | Promise<void>;
-  /** 高亮切换或悬停该项时触发的轻量预览（如外观主题实时预览） */
+  /** 仅在用户用方向键或移动指针选择该项时预览。 */
   onPreview?: () => void;
 }
 
 export interface CommandPaletteOptions {
   items: CommandItem[];
   placeholder?: string;
+  /** 离开预览且没有执行该项时，恢复打开面板时的外观。 */
+  onPreviewEnd?: () => void;
   onCancel?: () => void;
 }
 
@@ -115,6 +117,17 @@ export function openCommandPalette(options: CommandPaletteOptions): { close: () 
   let filtered: CommandItem[] = [...options.items];
   let activeIndex = 0;
   let closed = false;
+  let composing = false;
+  let previewed: CommandItem | undefined;
+
+  // Highlighting the first search result is independent of explicitly previewing it.
+  const preview = (item?: CommandItem) => {
+    const next = item?.onPreview ? item : undefined;
+    if (next === previewed) return;
+    previewed = next;
+    if (next) next.onPreview?.();
+    else options.onPreviewEnd?.();
+  };
 
   const close = (invokeCancel = false) => {
     if (closed) return;
@@ -122,6 +135,7 @@ export function openCommandPalette(options: CommandPaletteOptions): { close: () 
     if (activeCloseHandle === close) activeCloseHandle = null;
     document.removeEventListener("keydown", onKeyDown, true);
     overlay.remove();
+    preview();
     if (invokeCancel) options.onCancel?.();
     restoreFocusTarget?.focus?.();
   };
@@ -129,7 +143,9 @@ export function openCommandPalette(options: CommandPaletteOptions): { close: () 
   activeCloseHandle = close;
 
   const executeItem = (item: CommandItem | undefined) => {
-    if (!item) return;
+    if (!item || composing || closed) return;
+    // Committing the preview must not briefly switch back to the old theme.
+    if (item === previewed) previewed = undefined;
     close(false);
     void item.run();
   };
@@ -170,12 +186,14 @@ export function openCommandPalette(options: CommandPaletteOptions): { close: () 
         row.appendChild(kbd);
       }
 
-      row.addEventListener("mouseenter", () => {
+      // Rebuilding the list under a stationary cursor can fire mouseenter.
+      row.addEventListener("pointermove", (event) => {
+        if (composing || event.pointerType === "touch") return;
         if (activeIndex !== idx) {
           activeIndex = idx;
           updateActiveHighlight();
-          item.onPreview?.();
         }
+        preview(item);
       });
 
       row.addEventListener("mousedown", (e) => {
@@ -198,27 +216,20 @@ export function openCommandPalette(options: CommandPaletteOptions): { close: () 
   };
 
   const onKeyDown = (event: KeyboardEvent) => {
-    if (closed) return;
+    if (closed || composing || event.isComposing || event.keyCode === 229) return;
     if (event.key === "Escape") {
       event.preventDefault();
       event.stopPropagation();
       close(true);
       return;
     }
-    if (event.key === "ArrowDown" && filtered.length > 0) {
+    if ((event.key === "ArrowDown" || event.key === "ArrowUp") && filtered.length > 0) {
       event.preventDefault();
       event.stopPropagation();
-      activeIndex = (activeIndex + 1) % filtered.length;
+      const step = event.key === "ArrowDown" ? 1 : -1;
+      activeIndex = (activeIndex + step + filtered.length) % filtered.length;
       updateActiveHighlight();
-      filtered[activeIndex]?.onPreview?.();
-      return;
-    }
-    if (event.key === "ArrowUp" && filtered.length > 0) {
-      event.preventDefault();
-      event.stopPropagation();
-      activeIndex = (activeIndex - 1 + filtered.length) % filtered.length;
-      updateActiveHighlight();
-      filtered[activeIndex]?.onPreview?.();
+      preview(filtered[activeIndex]);
       return;
     }
     if (event.key === "Enter" && filtered.length > 0) {
@@ -228,11 +239,24 @@ export function openCommandPalette(options: CommandPaletteOptions): { close: () 
     }
   };
 
-  input.addEventListener("input", () => {
+  const refreshResults = () => {
+    preview();
     filtered = filterCommandItems(options.items, input.value);
     activeIndex = 0;
     renderList();
-    if (filtered[0]) filtered[0].onPreview?.();
+    listEl.scrollTop = 0;
+  };
+
+  input.addEventListener("compositionstart", () => {
+    composing = true;
+    preview();
+  });
+  input.addEventListener("compositionend", () => {
+    composing = false;
+    refreshResults();
+  });
+  input.addEventListener("input", (event) => {
+    if (!composing && !(event as InputEvent).isComposing) refreshResults();
   });
 
   overlay.addEventListener("mousedown", (e) => {

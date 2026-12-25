@@ -6,7 +6,7 @@ import { schema } from "../schema";
 
 export const selectionBubbleKey = new PluginKey("selection-bubble");
 
-export type SelectionBubbleAiAction = "explain" | "polish" | "diagram";
+export type SelectionBubbleAiAction = "explain" | "polish" | "diagram" | "translate";
 
 export interface SelectionBubbleOptions {
   onAiAction?: (action: SelectionBubbleAiAction, selectedText: string) => void;
@@ -132,6 +132,7 @@ export function createSelectionBubblePlugin(options: SelectionBubbleOptions = {}
     };
 
     row.appendChild(makeBtn("ai-explain", "✨ 解释", "由 AI 解释选中内容", () => runAi("explain"), "md-bubble-ai"));
+    row.appendChild(makeBtn("ai-translate", "翻译", "对照翻译选中文献", () => runAi("translate"), "md-bubble-ai"));
     row.appendChild(makeBtn("ai-polish", "润色", "由 AI 润色选中文本", () => runAi("polish"), "md-bubble-ai"));
     row.appendChild(makeBtn("ai-diagram", "❖ 转图", "将选中描述一键转为 Mermaid / UML 图表", () => runAi("diagram"), "md-bubble-ai"));
 
@@ -249,7 +250,8 @@ export function createSelectionBubblePlugin(options: SelectionBubbleOptions = {}
 
       const updateBubble = (view: EditorView) => {
         activeView = view;
-        if (!shouldShowSelectionBubble(view.state)) {
+        // 查找导航也会设置文本选区，输入框仍有焦点时不要弹出格式栏。
+        if (view.root.activeElement?.closest(".md-search-panel") || !shouldShowSelectionBubble(view.state)) {
           if (!linkEditing) hide();
           return;
         }

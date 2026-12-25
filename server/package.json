@@ -1,0 +1,25 @@
+{
+  "name": "markweave-backend",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=22.18.0" },
+  "scripts": {
+    "start": "node --env-file-if-exists=.env main.ts",
+    "test": "node --test backend.test.ts",
+    "check": "tsc -p tsconfig.json"
+  },
+  "dependencies": {
+    "@mozilla/readability": "^0.6.0",
+    "fastify": "^5.12.10",
+    "ipaddr.js": "^2.2.0",
+    "jsdom": "^29.1.1",
+    "turndown": "^7.2.0"
+  },
+  "devDependencies": {
+    "@types/jsdom": "^28.0.0",
+    "@types/node": "^24.0.0",
+    "@types/turndown": "^5.0.5",
+    "typescript": "~6.0.2"
+  }
+}

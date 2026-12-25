@@ -24,7 +24,15 @@ function localWasmAssets(): Plugin {
 export default defineConfig({
   base: "./",
   resolve: { alias: [{ find: /^onnxruntime-web$/, replacement: "onnxruntime-web/wasm" }] },
-  optimizeDeps: { exclude: ["@huggingface/transformers"] },
+  optimizeDeps: {
+    entries: ["index.html", "web/index.html"],
+    exclude: ["@huggingface/transformers"],
+  },
+  server: {
+    watch: {
+      ignored: ["**/released/**", "**/.package-staging/**", "**/.deleted/**", "**/test-artifacts/**"],
+    },
+  },
   worker: { format: "es" },
   plugins: [tailwindcss(), localWasmAssets()],
 });

@@ -261,7 +261,7 @@ export async function bindModelSettings(root: HTMLElement) {
 }
 
 export async function openModelSettings(): Promise<void> {
-  if (!useUiStore.getState().settingsOpen) return;
+  if (document.querySelector(".mw-ai-settings")) return;
   let binding: Awaited<ReturnType<typeof bindModelSettings>> | undefined;
   let saving = false;
   const dialog = openDialog({

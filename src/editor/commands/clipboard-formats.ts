@@ -1,4 +1,5 @@
 import type { Node as PMNode } from "prosemirror-model";
+import { mwCanvasToSvg } from "../../drawing/mw-canvas-geometry";
 import { schema } from "../schema";
 import { docToMarkdown } from "../serializer/markdown";
 
@@ -92,6 +93,8 @@ function serializeBlock(node: PMNode, inList = false): string {
         node.textContent
       )}</code></pre>`;
     }
+    case "mw_canvas":
+      return `<figure class="md-mw-canvas-export">${mwCanvasToSvg(node.attrs.scene)}</figure>`;
     case "math_block":
       return `<div class="math-block">$$${escapeHtml(node.attrs.formula || "")}$$</div>`;
     case "bullet_list":

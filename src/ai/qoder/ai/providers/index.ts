@@ -10,6 +10,8 @@ export type ProviderKind = "demo" | "custom";
 interface StreamOptions {
   signal: AbortSignal;
   citations?: Citation[];
+  requireComplete?: boolean;
+  metering?: { maxTokens: number; record: (usage: unknown) => void };
 }
 
 interface Provider {
@@ -43,7 +45,7 @@ export async function resolveProvider(
     if (options.probe) await testModel(config);
     return {
       kind: mode, label: chatModel, detail: "",
-      provider: { kind: mode, stream: (messages, { signal }) => streamModel(config, messages, signal) },
+      provider: { kind: mode, stream: (messages, { signal, requireComplete, metering }) => streamModel(config, messages, signal, requireComplete, metering) },
     };
   } catch (error) {
     return { kind: mode, label: chatModel, detail: error instanceof Error ? error.message : String(error), provider: null };

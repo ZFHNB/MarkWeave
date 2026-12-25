@@ -8,6 +8,8 @@ export interface StoredDocument {
   updatedAt: number;
   dirty: boolean;
   filePath?: string;
+  /** Relative assets of an unsaved translation resolve against its source, never a write target. */
+  assetSourcePath?: string;
   format?: "mw";
   inkCompanion?: boolean;
   temporary?: boolean;

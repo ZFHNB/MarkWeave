@@ -2,54 +2,56 @@ import { createRequire } from "node:module";
 import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { deflateRawSync } from "node:zlib";
+import { fixtureZip } from "./fixtures/mineru-zip";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { originalPathFromMarkdown } from "../src/workspace/imported-source";
 
 const require = createRequire(import.meta.url);
-const { buildMineruLocalArgs, extractMineruZip, readLocalMineruOutput, saveMineruOutput } = require("../electron/mineru-output.cjs");
-const { saveDocumentFile } = require("../electron/document-save.cjs");
-
-function fixtureZip(entries: { name: string; data: string | Buffer; compress?: boolean }[]): Buffer {
-  const local: Buffer[] = [];
-  const directory: Buffer[] = [];
-  let offset = 0;
-  for (const entry of entries) {
-    const name = Buffer.from(entry.name);
-    const data = Buffer.from(entry.data);
-    const stored = entry.compress ? deflateRawSync(data) : data;
-    const method = entry.compress ? 8 : 0;
-    const header = Buffer.alloc(30);
-    header.writeUInt32LE(0x04034b50);
-    header.writeUInt16LE(method, 8);
-    header.writeUInt32LE(stored.length, 18);
-    header.writeUInt32LE(data.length, 22);
-    header.writeUInt16LE(name.length, 26);
-    local.push(header, name, stored);
-    const central = Buffer.alloc(46);
-    central.writeUInt32LE(0x02014b50);
-    central.writeUInt16LE(method, 10);
-    central.writeUInt32LE(stored.length, 20);
-    central.writeUInt32LE(data.length, 24);
-    central.writeUInt16LE(name.length, 28);
-    central.writeUInt32LE(offset, 42);
-    directory.push(central, name);
-    offset += header.length + name.length + stored.length;
-  }
-  const eocd = Buffer.alloc(22);
-  eocd.writeUInt32LE(0x06054b50);
-  eocd.writeUInt16LE(entries.length, 8);
-  eocd.writeUInt16LE(entries.length, 10);
-  eocd.writeUInt32LE(directory.reduce((size, chunk) => size + chunk.length, 0), 12);
-  eocd.writeUInt32LE(offset, 16);
-  return Buffer.concat([...local, ...directory, eocd]);
-}
+const { buildMineruLocalArgs, extractMineruZip, normalizeMineruTables, readLocalMineruOutput, saveMineruOutput } = require("../electron/mineru-output.cjs");
+const { saveDocumentFile, saveTranslation } = require("../electron/document-save.cjs");
 
 describe("MinerU import persistence", () => {
   let folder: string;
 
   beforeEach(async () => { folder = await mkdtemp(path.join(tmpdir(), "markweave-import-test-")); });
   afterEach(async () => { await rm(folder, { recursive: true, force: true }); });
+
+  it("keeps rows and columns aligned in a two-level header and escapes pipes inside MinerU cells", () => {
+    const html = '<table><tr><td rowspan="2">Name</td><td colspan="2">Group | Cause</td></tr>' +
+      '<tr><td>Left</td><td>Right</td></tr><tr><td>A</td><td>10%</td><td>15%</td></tr></table>';
+    expect(normalizeMineruTables(html)).toBe("| Name | Group \\| Cause |  |\n| --- | --- | --- |\n|  | Left | Right |\n| A | 10% | 15% |");
+    for (const invalid of [html.replace('colspan="2"', 'colspan="200000"'), html.replace("Left", "<b>Left</b>"),
+      html.replace('rowspan="2"', 'rowspan="5"')]) expect(normalizeMineruTables(invalid)).toBe(invalid);
+  });
+
+  it("converts plain MinerU HTML tables into editable Markdown without flattening complex tables or code", async () => {
+    const html = "<table><tr><td>Group</td><td>Time (s)</td></tr><tr><td>Long</td><td>20.6</td></tr></table>";
+    const merged = html.replace("<td>Group", '<td colspan="2">Group');
+    const code = "```html\n" + html + "\n```";
+    const original = ["Table 1. Median review time", html, "", merged, "", code].join("\n");
+    const output = extractMineruZip(fixtureZip([{ name: "full.md", data: original }]));
+    const saved = await saveMineruOutput(output, path.join(folder, "paper.pdf"), path.join(folder, "paper.md"));
+    const md = await readFile(saved.path, "utf8");
+    expect(md).toContain("Table 1. Median review time\n\n| Group | Time (s) |\n| --- | --- |\n| Long | 20.6 |");
+    expect(md).toContain(merged);
+    expect(md).toContain(code);
+  });
+
+  it("creates translation siblings exclusively and refuses missing sources, non-documents and arbitrary destinations", async () => {
+    const source = path.join(folder, "原稿.markdown");
+    const existing = path.join(folder, "原稿-译文.md");
+    await writeFile(source, "English");
+    await writeFile(existing, "old");
+    const content = "# 译稿\r\n\r\n![图](images/plot.png)\r\n";
+    const writes = await Promise.all([1, 2].map(() => saveTranslation({ source, content, path: source })));
+    expect(writes.map(item => item.path).sort()).toEqual([1, 2].map(n => path.join(folder, "原稿-译文 (" + n + ").md")));
+    for (const item of writes) expect(await readFile(item.path, "utf8")).toBe(content);
+    expect(await readFile(source, "utf8")).toBe("English");
+    expect(await readFile(existing, "utf8")).toBe("old");
+    for (const bad of [folder, "relative.md", path.join(folder, "missing.md"), source + ".pdf"]) {
+      await expect(saveTranslation({ source: bad, content })).rejects.toThrow();
+    }
+  });
 
   it("saves stored and deflated ZIP images against the nested Markdown path and retains source and YAML", async () => {
     const image = Buffer.from("fake PNG bytes");

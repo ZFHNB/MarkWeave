@@ -1,5 +1,9 @@
 import "./styles/typora-theme.css";
 import "./styles/note-view.css";
+import "./styles/workspace.css";
+import { workspaceIcon } from "./ui/workspace-icons";
+import { mountWindowTitleBar } from "./ui/window-titlebar";
+import { reconcileTabs } from "./workspace/tab-strip-view";
 import type { Node as PMNode } from "prosemirror-model";
 import { MarkWeaveEditor } from "./editor";
 import type { DocumentInkOverlay } from "./editor/document-ink-overlay";
@@ -70,7 +74,36 @@ import {
   type MermaidThemePreference,
   normalizeMermaidTheme,
 } from "./platform/mermaid-theme";
-import type { FlatFile } from "./workspace/file-tree";
+import {
+  resolveBoundBackupDir,
+  type DesktopStorageConfig,
+} from "./workspace/bound-storage";
+import {
+  DOC_ORGANIZER_STORAGE_KEY,
+  WORKSPACE_TREE_ORDER_STORAGE_KEY,
+  assignDocToGroup,
+  buildWorkspaceFolderTree,
+  collectAllCollapsibleKeys,
+  createDocFolderGroup,
+  dissolveDocFolderGroup,
+  findGroupOfDoc,
+  isOrganizerKeyCollapsed,
+  moveOrganizerItem,
+  normalizeDocOrganizerState,
+  orderedDocIdsFromOrganizer,
+  parseDocOrganizerState,
+  parseWorkspaceOrderMap,
+  renameDocFolderGroup,
+  reorderDocumentsByIds,
+  reorderSiblingKeys,
+  setAllOrganizerKeysCollapsed,
+  toggleOrganizerKeyCollapsed,
+  type DocFolderGroup,
+  type DocOrganizerState,
+  type FileTreeNode,
+  type FlatFile,
+  type OrganizerPlacement,
+} from "./workspace/file-tree";
 import {
   type FolderWorkspace,
   clearRecentFiles,
@@ -86,10 +119,16 @@ import {
 import { SidebarSearch } from "./workspace/sidebar-search";
 import { WorkspaceSearchIndex } from "./workspace/search-scope";
 import { bindAssistant, type AssistantHandle } from "./ai/panel";
+import { createTranslationStatus } from "./translation/background";
+import { PaperSources } from "./translation/paper-sources";
+import type { LiteratureInput } from "./translation/dialog";
+import type { EditTarget } from "./translation/edit";
 import { initializeEmbedding } from "./search/embedding-settings";
-import { locatePassage, passageHighlightEnd, type Passage, type SearchDocument } from "./search/passages";
+import { locatePassage, type Passage, type SearchDocument } from "./search/passages";
+import { locateQueryRangeInSlice, locateSearchPassage, resolveQueryJumpRange } from "./search/highlight-target";
 import {
   createMarkdownFile,
+  createSubFolder,
   renamePath,
   revealPath,
   trashPath,
@@ -118,6 +157,10 @@ import {
   reopenClosedTab,
   type TabState,
 } from "./workspace/tabs";
+import {
+  type PaneId,
+} from "./workspace/tab-groups";
+import { bindTabStripWheelScroll } from "./workspace/tab-strip-scroll";
 import {
   POLL_INTERVAL_MS,
   applyReload,
@@ -196,7 +239,6 @@ import {
 } from "./workspace/autosave";
 import {
   decideParseMode,
-  needsUploadConsent,
 } from "./platform/mineru-mode";
 import { enhanceSettingsDescriptions, type TooltipController } from "./ui/settings-tooltip";
 import { runNativeEditHistory } from "./ui/edit-history";
@@ -257,6 +299,7 @@ import {
 } from "./platform/fonts";
 import {
   applyBuiltInTheme,
+  effectiveEditorTheme,
   getAllThemes,
   getTheme,
   normalizeThemeId,
@@ -453,12 +496,19 @@ initializeEmbedding();
 
 // 初始化应用 DOM 结构
 const app = document.querySelector<HTMLDivElement>("#app")!;
+const windowMenu = getDesktopAPI()?.titleBar;
+const windowCaption = windowMenu ? mountWindowTitleBar(app, windowMenu) : null;
 app.innerHTML = `
   <!-- 侧边栏 (Sidebar) -->
   <aside class="ty-sidebar" id="sidebar" role="navigation" aria-label="侧边栏">
-    <div class="ty-sidebar-tabs">
-      <div class="ty-sidebar-tab" data-tab="outline">大纲</div>
-      <div class="ty-sidebar-tab active" data-tab="files">文件</div>
+    <div class="ty-sidebar-brand">
+      <img src="./favicon.svg" alt="" width="25" height="25" draggable="false" />
+      MarkWeave
+      <button type="button" class="ty-search-new" id="btn-new-file" aria-label="新建文档" title="新建文档 (Ctrl+N)">${workspaceIcon("Plus", 17).outerHTML}</button>
+    </div>
+    <div class="ty-sidebar-tabs" role="group" aria-label="侧栏视图">
+      <button type="button" class="ty-sidebar-tab active" data-tab="files" aria-pressed="true" aria-controls="files-container">${workspaceIcon("Files", 15).outerHTML}文件</button>
+      <button type="button" class="ty-sidebar-tab" data-tab="outline" aria-pressed="false" aria-controls="outline-container">${workspaceIcon("ListTree", 15).outerHTML}大纲</button>
     </div>
     <div class="ty-sidebar-content" id="sidebar-content">
       <!-- 大纲目录容器 -->
@@ -478,12 +528,11 @@ app.innerHTML = `
             <button type="button" class="ty-search-mode" id="sidebar-search-mode" aria-label="混合搜索">
               <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"></svg><span class="ty-search-mode-label">混合</span>
             </button>
-            <input type="search" id="sidebar-search-input" placeholder="搜索…" aria-label="搜索文件名或正文"
+            <input type="search" id="sidebar-search-input" placeholder="搜索文件或正文" aria-label="搜索文件名或正文"
               role="combobox" aria-controls="sidebar-search-list" aria-expanded="false" aria-autocomplete="list" />
             <button type="button" class="ty-search-clear" id="sidebar-search-clear" aria-label="清除搜索" title="清除搜索 (Esc)" hidden>×</button>
             <kbd class="ty-search-shortcut" aria-hidden="true">Ctrl+K</kbd>
           </div>
-          <button type="button" class="ty-search-new" id="btn-new-file" aria-label="新建文档" title="新建文档">＋</button>
         </div>
         <div class="ty-workspace-bar" id="workspace-bar" style="display: none;">
           <span class="ty-workspace-path" id="workspace-path"></span>
@@ -491,6 +540,14 @@ app.innerHTML = `
             <button class="ty-workspace-btn" id="btn-new-workspace-file" title="在文件夹中新建文档">＋</button>
             <button class="ty-workspace-btn" id="btn-refresh-folder" title="刷新文件夹">↻</button>
             <button class="ty-workspace-btn" id="btn-close-folder" title="关闭文件夹">×</button>
+          </div>
+        </div>
+        <div class="ty-files-toolbar" id="files-toolbar">
+          <span class="ty-files-toolbar-label">文件与目录</span>
+          <div class="ty-files-toolbar-actions">
+            <button type="button" class="ty-outline-tool-btn" id="btn-files-new-group" aria-label="新建收纳目录" title="新建收纳目录">${workspaceIcon("FolderPlus").outerHTML}</button>
+            <button type="button" class="ty-outline-tool-btn" id="btn-files-expand-all" aria-label="展开全部目录与分组" title="展开全部目录与分组">${workspaceIcon("ChevronsUpDown").outerHTML}</button>
+            <button type="button" class="ty-outline-tool-btn" id="btn-files-collapse-all" aria-label="收起全部目录与分组" title="收起全部目录与分组">${workspaceIcon("ChevronsDownUp").outerHTML}</button>
           </div>
         </div>
         <div id="file-list-items"></div>
@@ -541,7 +598,7 @@ app.innerHTML = `
         <button class="ty-icon-btn ty-save-btn" id="btn-save-file" title="保存文件 (Ctrl+S)" aria-label="保存文件">
           <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/><polyline points="17 21 17 13 7 13 7 21"/><polyline points="7 3 7 8 15 8"/></svg>
         </button>
-        <button class="ty-icon-btn mw-document-ink-toggle" id="btn-document-ink" type="button" aria-pressed="false" aria-label="正文绘图" title="正文绘图，按 Esc 返回文字编辑">
+        <button class="ty-icon-btn mw-document-ink-toggle" id="btn-document-ink" type="button" aria-pressed="false" aria-label="正文手绘批注" title="开启正文手绘批注（直接在段落上方书写与标注，按 Esc 返回文字编辑）">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m4 20 4-1 11-11-3-3L5 16l-1 4Zm10-13 3 3m-7 10h10"/></svg>
         </button>
         <button class="ty-icon-btn" id="btn-toggle-source" title="切换源码模式 (Ctrl+/)" aria-label="切换源码模式">
@@ -554,13 +611,20 @@ app.innerHTML = `
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="6" width="18" height="12" rx="2"/><path d="M7 10h.01m3.3 0h.01m3.3 0h.01m3.3 0h.01M7 14h.01m3 0h4m3 0h.01"/></svg>
         </button>
         <button class="ty-icon-btn ty-editor-mode" id="btn-ai-assistant" type="button" title="切换 AI 侧栏 (Ctrl+Shift+A)" aria-label="AI 助手" aria-expanded="false">
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2" ry="2"/><line x1="15" y1="3" x2="15" y2="21"/></svg>
+          ${workspaceIcon("Sparkles").outerHTML}<span>AI 助手</span>
         </button>
       </div>
     </header>
 
-    <!-- 文档标签页 -->
-    <div class="ty-tab-strip" id="tab-strip" style="display: none;"></div>
+    <!-- 文档标签页（左右两个标签组，支持 VS Code 式分栏） -->
+    <div class="ty-tab-groups" id="tab-groups">
+      <div class="ty-tab-group" data-pane="primary">
+        <div class="ty-tab-strip" id="tab-strip" data-pane="primary" style="display: none;"></div>
+      </div>
+      <div class="ty-tab-group" data-pane="secondary" id="secondary-tab-group" hidden>
+        <div class="ty-tab-strip" id="tab-strip-secondary" data-pane="secondary" style="display: none;"></div>
+      </div>
+    </div>
     <div id="note-view-controls"></div>
 
     <!-- 主编辑区（可挂载左侧 PDF 原文对照双栏） -->
@@ -568,9 +632,17 @@ app.innerHTML = `
       <aside id="pdf-proofing-pane" class="ty-pdf-proofing-pane" hidden aria-label="PDF 原文对照"></aside>
 
       <!-- 滚动容器与 ProseMirror 挂载点 -->
-      <div class="ty-editor-scroller">
+      <div class="ty-editor-scroller" id="editor-scroller-primary" data-pane="primary">
         <div id="write" role="textbox" aria-multiline="true" aria-label="Markdown 编辑器"></div>
         <section id="backlinks-panel" class="ty-backlinks-panel" hidden aria-label="反向引用"></section>
+      </div>
+
+      <!-- 分栏分隔条：拖动调整左右宽度 -->
+      <div class="ty-pane-splitter" id="pane-splitter" role="separator" aria-orientation="vertical" title="拖动调整两栏宽度" hidden></div>
+
+      <!-- 分栏后的第二编辑器（默认隐藏） -->
+      <div class="ty-editor-scroller ty-editor-scroller-secondary is-split-closed" id="editor-scroller-secondary" data-pane="secondary">
+        <div id="write-secondary" role="textbox" aria-multiline="true" aria-label="Markdown 编辑器（右侧分栏）"></div>
       </div>
 
       <!-- 源码模式全屏编辑器 -->
@@ -586,17 +658,26 @@ app.innerHTML = `
           <span class="ty-view-toggle-label" id="view-toggle-label">源码模式</span>
         </button>
         <span class="ty-footer-divider"></span>
+        <button class="ty-view-toggle ty-ink-visibility-toggle" id="btn-toggle-ink-visibility" type="button" aria-pressed="true" title="显示 / 隐藏当前文档的笔迹">
+          <span class="ty-view-toggle-icon" aria-hidden="true">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M1.5 12S5 5 12 5s10.5 7 10.5 7-3.5 7-10.5 7S1.5 12 1.5 12Z"/><circle cx="12" cy="12" r="3"/></svg>
+          </span>
+          <span class="ty-view-toggle-label" id="ink-visibility-label">笔迹</span>
+        </button>
+        <span class="ty-footer-divider"></span>
         <span id="stat-words">0 词</span>
         <span id="stat-chars">0 字符</span>
         <span id="stat-lines">0 行</span>
         <span id="stat-selection" class="ty-stat-selection" style="display: none;"></span>
       </div>
+      <div id="translation-status" hidden></div>
     </footer>
   </main>
 `;
 
 // 获取界面元素
 const mountEl = document.getElementById("write")!;
+const translationStatus = createTranslationStatus(document.getElementById("translation-status")!, () => assistant?.sync());
 const editorBody = document.getElementById("editor-body-row")!;
 const pdfProofingPane = document.getElementById("pdf-proofing-pane") as HTMLElement | null;
 const backlinksPanel = document.getElementById("backlinks-panel") as HTMLElement | null;
@@ -609,6 +690,7 @@ const docTitleEl = document.getElementById("doc-title")!;
 const btnToggleSidebar = document.getElementById("btn-toggle-sidebar")!;
 const btnToggleSource = document.getElementById("btn-toggle-source")!;
 const btnDocumentInk = document.querySelector<HTMLButtonElement>("#btn-document-ink")!;
+const btnToggleInkVisibility = document.querySelector<HTMLButtonElement>("#btn-toggle-ink-visibility")!;
 const btnViewToggle = document.getElementById("btn-view-toggle") as HTMLButtonElement;
 const viewToggleIcon = document.getElementById("view-toggle-icon") as HTMLElement;
 const viewToggleLabel = document.getElementById("view-toggle-label") as HTMLElement;
@@ -663,6 +745,7 @@ let mineruBusy = false;
 let pendingMineruResult: { path: string; seconds: number } | null = null;
 const pdfSourceByDocPath = new Map<string, string>();
 const browserOriginals = new Map<string, BrowserOriginal>();
+const paperSources = new PaperSources();
 let pdfProofingStudio: PdfProofingStudio | null = null;
 let noteView: NoteView | null = null;
 let documentInkOverlay: DocumentInkOverlay | null = null;
@@ -670,8 +753,11 @@ const trackedFiles = new Map<string, TrackedFile>();
 const externalChangePrompting = new Set<string>();
 let externalChangeRoundBusy = false;
 let isSourceMode = false;
+// File saves and debounced workspace snapshots may advance updatedAt without an edit.
+let sourceRevision = 0;
 let sourceSearchPanel: SourceSearchPanel | null = null;
 let autoSaveSettings: AutoSaveSettings = { ...DEFAULT_AUTO_SAVE };
+let desktopStorageConfig: DesktopStorageConfig | null = null;
 let autoSaveTimer: ReturnType<typeof setInterval> | null = null;
 let autoSaveOnChangeTimer: ReturnType<typeof setTimeout> | null = null;
 let statusResetTimer: ReturnType<typeof setTimeout> | null = null;
@@ -679,6 +765,43 @@ const draftMirrorAt = new Map<string, number>();
 const draftMirrorTimers = new Map<string, ReturnType<typeof setTimeout>>();
 const archivedThisSession = new Set<string>();
 let windowClosePending = false;
+
+/* ---------- 分栏（VS Code 式左右标签组）相关状态 ---------- */
+/** 右侧分栏的编辑器实例；未分栏时为 null */
+let secondaryEditor: MarkWeaveEditor | null = null;
+/** 右侧分栏自己的正文笔迹覆盖层（审查 P0：右栏必须显示所属文档的笔迹） */
+let secondaryInkOverlay: DocumentInkOverlay | null = null;
+/** 右侧编辑器绑定的当前激活文档 id */
+let secondaryDocId: string | null = null;
+/** 右侧分栏中打开的标签 id 列表 */
+let secondaryTabIds: string[] = [];
+/** 各分栏上次激活的标签 id，用于在切标签时把目标标签滚入视口 */
+const lastActiveTabByPane: Record<PaneId, string | null> = { primary: null, secondary: null };
+/** 右侧分栏宽度占比（0.2–0.8），持久化到 localStorage */
+let splitRatio = 0.5;
+/** 当前获得焦点的编辑器：决定 Ctrl+S / 插入 / 格式等命令作用在哪一栏 */
+let activePane: PaneId = "primary";
+/** 正在创建右侧编辑器（容器已可见、编辑器尚未就绪） */
+let splitPending = false;
+/** 右侧 ProseMirror 挂载点（模板里静态存在，这里提前取到以便早期逻辑引用） */
+let secondaryMountEl: HTMLElement | null = document.getElementById("write-secondary");
+
+/* ---------- 左侧文件列表：目录收纳、折叠状态与拖拽排序 ---------- */
+let docOrganizerState: DocOrganizerState = parseDocOrganizerState(
+  localStorage.getItem(DOC_ORGANIZER_STORAGE_KEY),
+  documents.filter((doc) => !isBlankTemporaryDocument(doc)).map((d) => d.id)
+);
+let wsTreeCustomOrder: Record<string, Record<string, string[]>> = parseWorkspaceOrderMap(
+  localStorage.getItem(WORKSPACE_TREE_ORDER_STORAGE_KEY)
+);
+type SidebarDragState =
+  | { kind: "doc-item"; token: string }
+  | { kind: "ws-node"; parentPath: string; relPath: string }
+  | null;
+let activeSidebarDrag: SidebarDragState = null;
+const sidebarCollapsedBtn = document.getElementById("btn-files-collapse-all") as HTMLButtonElement | null;
+const sidebarExpandBtn = document.getElementById("btn-files-expand-all") as HTMLButtonElement | null;
+const sidebarNewGroupBtn = document.getElementById("btn-files-new-group") as HTMLButtonElement | null;
 
 function scheduleSave() {
   if (saveTimer) {
@@ -706,7 +829,7 @@ function flushSave() {
     }
     const state: WorkspaceStateV1 = {
       version: 1,
-      documents,
+      documents: paperSources.forSession(documents),
       activeDocId,
       savedAt: Date.now(),
     };
@@ -734,131 +857,187 @@ function syncTitle(title: string) {
   const displayTitle = isDirty ? `• ${title}` : title;
   // 两处保持一致：界面标题栏与窗口标题都反映"是否未保存"；
   // 存在顶部标签条时不重复占位展示同一文件名，避免侧栏/顶栏/标签三重重复。
-  docTitleEl.textContent = displayTitle;
+  if (docTitleEl.textContent !== displayTitle) docTitleEl.textContent = displayTitle;
+  if (windowCaption && windowCaption.textContent !== displayTitle) {
+    windowCaption.textContent = windowCaption.title = displayTitle;
+  }
   docTitleEl.hidden = tabState.tabs.length > 0;
-  document.title = displayTitle;
+  if (document.title !== displayTitle) document.title = displayTitle;
 }
 
 // 实例化 MarkWeave 核心编辑器
 const currentDoc = documents.find((d) => d.id === activeDocId) || documents[0];
 syncTitle(currentDoc.title);
 
-const editor = new MarkWeaveEditor({
-  mountEl,
-  initialMarkdown: currentDoc.content,
-  allowMwCanvas: () => isMwDocument(documents.find((doc) => doc.id === activeDocId)),
-  keepEmptyDocumentInk: () => documents.find((doc) => doc.id === activeDocId)?.inkCompanion === true,
-  onInsertMwCanvas: () => {
-    const doc = documents.find((item) => item.id === activeDocId);
-    if (doc) doc.format = "mw";
-  },
-  isTypewriterEnabled: () => document.body.classList.contains("mode-typewriter"),
-  isAutoPairEnabled: () => loadSettings().autoPair,
-  isSmartPunctuationEnabled: () => loadSettings().smartPunctuation,
-  getIndentSize: () => loadSettings().indentSize,
-  // 图片来源解析：相对路径按当前文档所在目录展开（桌面版才能显示本地文件）
-  getDocumentPath: () => documents.find((d) => d.id === activeDocId)?.filePath ?? null,
-  isDesktop: () => Boolean(getDesktopAPI()),
-  persistImage: (file) => persistImageForDocument(file),
-  revealImageInFolder: (path) => revealPath(path),
-  copyImageToClipboard: (src, absolute) => copyImageToClipboard(src, absolute),
-  saveImageAs: (src, name) => saveImageWithDialog(src, name),
-  getImageDefaultAlign: () => loadSettings().imageDefaultAlign,
-  // UML 图形预览：读取 .uml.json 并跟随主题配色
-  readTextFile: (path) => readTextFileForPreview(path),
-  isDarkTheme: () => document.body.classList.contains("theme-night"),
-  openUmlEditor: (path) => void openUmlEditorFor(path),
-  openTableInsertDialog: (blockPos) => handleOpenInsertTable(blockPos),
-  openImagePicker: (blockPos) => handleInsertImage(blockPos),
-  openUmlCreator: (blockPos) => void handleInsertUml(blockPos),
-  onAiSelectionAction: (action, selectedText) => {
-    if (action === "explain") {
-      assistant?.ask(`请结合当前笔记语境简要解释以下内容：\n\n> ${selectedText}`);
-    } else if (action === "polish") {
-      assistant?.ask(`请润色并优化以下表达，保持原意并给出更清晰流畅的版本：\n\n${selectedText}`);
-    } else if (action === "diagram") {
-      void openAiDiagramDialog({ initialText: selectedText });
-    }
-  },
-  onSelectionChange: (cursorPos) => {
-    syncActiveOutline(cursorPos);
-    updateSelectionStats();
-  },
-  onStateChange: (state) => {
-    noteView?.refreshFormat(state);
-    documentInkOverlay?.refresh(activeDocId);
-  },
-  getLinkableNotes: () => currentLinkableNotes(),
-  onOpenNoteLink: (href) => void openNoteLink(href),
-  onCheckUmlDrift: (umlDoc) => {
-    const entries: DiagramBoundNode[] = umlDoc.nodes
-      .filter((n) => Boolean(n.linkTarget?.trim()))
-      .map((n) => ({
-        nodeId: n.id,
-        label: (n.text || n.id).split(/\r?\n/)[0].trim() || n.id,
-        linkTarget: n.linkTarget!.trim(),
-      }));
-    openDiagramDriftDialog(entries);
-  },
-  onSmartTableConverted: (info) => {
-    toastWithAction(
-      `已将剪贴板表格转换为 Markdown 表格（${info.rows}×${info.cols}）`,
-      "还原纯文本",
-      info.revert,
-      "info",
-      6500
-    );
-  },
-  onDocChange: (md) => {
-    // 自动将修改同步回当前文档内存对象并调度持久化
-    const doc = documents.find((d) => d.id === activeDocId);
-    if (doc) {
+/**
+ * 每个分栏各自持有一个 MarkWeaveEditor。
+ *
+ * 两侧共享同一份 documents 状态，但编辑器实例、ProseMirror 文档、污点判定
+ * 都按各自的激活文档走。`pane` 用来决定回调是否作用于主状态（大纲 / 反向引用 / AI）。
+ */
+interface PaneEditor {
+  editor: MarkWeaveEditor;
+  ink: DocumentInkOverlay | null;
+  pane: PaneId;
+}
+
+function paneDocumentId(pane: PaneId): string | null {
+  return pane === "secondary" ? secondaryDocId : activeDocId;
+}
+
+function paneDoc(pane: PaneId): StoredDocument | undefined {
+  const id = paneDocumentId(pane);
+  return id ? documents.find((d) => d.id === id) : undefined;
+}
+
+function createPaneEditor(
+  mount: HTMLElement,
+  initialMarkdown: string,
+  pane: PaneId
+): MarkWeaveEditor {
+  return new MarkWeaveEditor({
+    mountEl: mount,
+    initialMarkdown,
+    allowMwCanvas: () => isMwDocument(paneDoc(pane)),
+    keepEmptyDocumentInk: () => paneDoc(pane)?.inkCompanion === true,
+    onInsertMwCanvas: () => {
+      const doc = paneDoc(pane);
+      if (doc) doc.format = "mw";
+    },
+    isTypewriterEnabled: () => pane === "primary" && document.body.classList.contains("mode-typewriter"),
+  isTouchDrawEnabled: () => loadSettings().behavior.touchDraw,
+    isAutoPairEnabled: () => loadSettings().autoPair,
+    isSmartPunctuationEnabled: () => loadSettings().smartPunctuation,
+    getIndentSize: () => loadSettings().indentSize,
+    // 图片来源解析：相对路径按当前文档所在目录展开（桌面版才能显示本地文件）
+    getDocumentPath: () => paneDoc(pane)?.filePath ?? paneDoc(pane)?.assetSourcePath ?? null,
+    isDesktop: () => Boolean(getDesktopAPI()),
+    persistImage: (file) => persistImageForDocument(file, paneDocumentId(pane) ?? undefined),
+    persistImageSrc: (src) => persistImageSrcForDocument(src, paneDocumentId(pane) ?? undefined),
+    fetchImageAsDataUrl: (src) => fetchImageAsDataUrl(src),
+    revealImageInFolder: (path) => revealPath(path),
+    copyImageToClipboard: (src, absolute) => copyImageToClipboard(src, absolute),
+    saveImageAs: (src, name) => saveImageWithDialog(src, name),
+    getImageDefaultAlign: () => loadSettings().imageDefaultAlign,
+    // UML 图形预览：读取 .uml.json 并跟随主题配色
+    readTextFile: (path) => readTextFileForPreview(path),
+    isDarkTheme: () => document.body.classList.contains("theme-night"),
+    openUmlEditor: (path) => void openUmlEditorFor(path),
+    openTableInsertDialog: (blockPos) => handleOpenInsertTable(blockPos),
+    openImagePicker: (blockPos) => handleInsertImage(blockPos),
+    openUmlCreator: (blockPos) => void handleInsertUml(blockPos),
+    onAiSelectionAction: (action, selectedText) => {
+      if (action === "translate") {
+        void openLiteratureTools("translate", pane);
+      } else if (action === "explain") {
+        assistant?.ask(`请结合当前笔记语境简要解释以下内容：
+
+> ${selectedText}`);
+      } else if (action === "polish") {
+        assistant?.ask(`请润色并优化以下表达，保持原意并给出更清晰流畅的版本：
+
+${selectedText}`);
+      } else if (action === "diagram") {
+        void openAiDiagramDialog({ initialText: selectedText });
+      }
+    },
+    onSelectionChange: (cursorPos) => {
+      if (pane !== "primary") return;
+      syncActiveOutline(cursorPos);
+      updateSelectionStats();
+    },
+    onStateChange: (state) => {
+      // 两个分栏各自刷新自己的笔迹层（审查 P0：右栏漏显示笔迹）
+      if (pane === "secondary") {
+        secondaryInkOverlay?.refresh(secondaryDocId ?? "");
+        return;
+      }
+      noteView?.refreshFormat(state);
+      documentInkOverlay?.refresh(activeDocId);
+    },
+    getLinkableNotes: () => currentLinkableNotes(),
+    onOpenNoteLink: (href) => void openNoteLink(href),
+    onCheckUmlDrift: (umlDoc) => {
+      const entries: DiagramBoundNode[] = umlDoc.nodes
+        .filter((n) => Boolean(n.linkTarget?.trim()))
+        .map((n) => ({
+          nodeId: n.id,
+          label: String((n.text || n.id)).split(String.fromCharCode(10))[0].trim() || n.id,
+          linkTarget: n.linkTarget!.trim(),
+        }));
+      openDiagramDriftDialog(entries);
+    },
+    onSmartTableConverted: (info) => {
+      toastWithAction(
+        `已将剪贴板表格转换为 Markdown 表格（${info.rows}×${info.cols}）`,
+        "还原纯文本",
+        info.revert,
+        "info",
+        6500
+      );
+    },
+    onHistoryApplied: ({ redo, strokesBefore, strokesAfter }) => {
+      if (pane !== activePane || strokesBefore === strokesAfter) return;
+      const delta = strokesAfter - strokesBefore;
+      const verb = redo ? "重做" : "撤销";
+      toast(`${verb}笔迹：${delta > 0 ? "+" : ""}${delta} 笔（剩 ${strokesAfter}）`, "info", 1400);
+    },
+    onDocChange: (md) => {
+      const doc = paneDoc(pane);
+      if (!doc) return;
       if (doc.format === "mw" && doc.filePath && !isMwFile(doc.filePath) && !doc.inkCompanion) {
-        const state = editor.getState().doc;
-        if (!getDocumentInk(state) && !state.content.content.some((node) => node.type.name === "mw_canvas")) {
+        const state = paneEditorOf(pane).getState().doc;
+        if (state && !getDocumentInk(state) && !state.content.content.some((node) => node.type.name === "mw_canvas")) {
           delete doc.format;
         }
       }
-      if (doc.content !== md) {
-        doc.content = md;
-        // 与基线比较，而不是「和上一次序列化结果是否一致」：
-        // 后者在打开文件时就会因为末尾换行等规范化差异被误判为已修改。
-        const dirty = isContentDirty(doc);
-        const changed = dirty !== doc.dirty;
-        doc.dirty = dirty;
-        doc.updatedAt = Date.now();
-        syncTitle(doc.title);
-        if (changed) {
-          tabState = updateTabTitle(tabState, doc.id, doc.title, dirty);
-          renderTabs();
-          renderFileList();
-        } else {
-          sidebarSearch?.invalidate();
-        }
-        scheduleSave();
-        assistant?.sync();
+      if (doc.content === md) return;
+      doc.content = md;
+      // 与基线比较，而不是「和上一次序列化结果是否一致」：
+      // 后者在打开文件时就会因为末尾换行等规范化差异被误判为已修改。
+      const dirty = isContentDirty(doc);
+      const changed = dirty !== doc.dirty;
+      doc.dirty = dirty;
+      doc.updatedAt = Date.now();
+      syncTitle(doc.title);
+      if (changed) {
+        tabState = updateTabTitle(tabState, doc.id, doc.title, dirty);
+        renderTabs();
+        renderFileList();
+      } else {
+        sidebarSearch?.invalidate();
+      }
+      scheduleSave();
+      assistant?.sync();
+      if (pane === "primary") {
         scheduleBacklinksRefresh();
         pdfProofingStudio?.refresh();
-        if (dirty) {
-          scheduleAutoSaveOnChange();
-          // 草稿镜像与自动保存开关无关：改了就要留一份，防止误操作丢稿
-          scheduleDraftMirror(doc.id);
-        }
       }
-    }
-  },
-  onOutlineChange: (headings) => {
-    renderOutline(headings);
-  },
-  onWordCountChange: (stats) => {
-    statWords.textContent = `${stats.words} 词`;
-    statChars.textContent = `${stats.chars} 字符`;
-    statLines.textContent = `${stats.lines} 行`;
-  },
-});
+      if (dirty) {
+        scheduleAutoSaveOnChange();
+        // 草稿镜像与自动保存开关无关：改了就要留一份，防止误操作丢稿
+        scheduleDraftMirror(doc.id);
+      }
+    },
+    onOutlineChange: (headings) => {
+      if (pane !== "primary") return;
+      renderOutline(headings);
+    },
+    onWordCountChange: (stats) => {
+      if (pane !== "primary") return;
+      statWords.textContent = `${stats.words} 词`;
+      statChars.textContent = `${stats.chars} 字符`;
+      statLines.textContent = `${stats.lines} 行`;
+    },
+  });
+}
+
+const editor = createPaneEditor(mountEl, currentDoc.content, "primary");
+const primaryPane: PaneEditor = { editor, ink: null, pane: "primary" };
+bindPaneFocus(mountEl, "primary");
 
 (window as any).__MARKWEAVE_EDITOR__ = editor;
-if (!currentDoc.dirty) currentDoc.savedContent = editor.getMarkdown();
+if (!currentDoc.dirty) recordEditorBaseline(currentDoc, editor.getMarkdown());
 
 const noteViewControls = document.getElementById("note-view-controls")!;
 noteView = new NoteView({
@@ -881,10 +1060,47 @@ noteView = new NoteView({
     }
   },
 });
-documentInkOverlay = editor.attachDocumentInk(editorBody.querySelector<HTMLElement>(".ty-editor-scroller")!, btnDocumentInk, noteViewControls);
+documentInkOverlay = editor.attachDocumentInk(
+  editorBody.querySelector<HTMLElement>("#editor-scroller-primary")!,
+  btnDocumentInk,
+  noteViewControls,
+  {
+    isFocusedPane: () => activePane === "primary",
+    onActivatePane: () => focusPane("primary"),
+  },
+);
+primaryPane.ink = documentInkOverlay;
 documentInkOverlay.refresh(activeDocId);
 btnDocumentInk.addEventListener("click", () => {
-  if (commitDrawingText()) documentInkOverlay?.toggle();
+  if (!commitDrawingText()) return;
+  // 按焦点分栏切换：右栏有焦点时操作右栏自己的笔迹层
+  const overlay = focusedInkOverlay();
+  // 右栏进入绘图时必须先打开可用性，否则 toggle() 会直接跳过
+  if (overlay === secondaryInkOverlay) secondaryInkOverlay?.setAvailable(true);
+  overlay?.toggle();
+  btnDocumentInk.setAttribute("aria-pressed", String(overlay?.isDrawing ?? false));
+  document.body.classList.toggle("is-drawing-mode", Boolean(overlay?.isDrawing));
+  syncInkVisibilityButton(overlay?.isInkVisible ?? true);
+});
+
+/** 同步「显示/隐藏笔迹」按钮的外观与语义 */
+function syncInkVisibilityButton(visible: boolean): void {
+  if (!btnToggleInkVisibility) return;
+  btnToggleInkVisibility.setAttribute("aria-pressed", String(visible));
+  btnToggleInkVisibility.setAttribute("aria-label", visible ? "隐藏笔迹" : "显示笔迹");
+  btnToggleInkVisibility.title = visible
+    ? "笔迹当前可见，点击隐藏（底部状态栏）"
+    : "笔迹已隐藏，点击显示";
+  const label = document.getElementById("ink-visibility-label");
+  if (label) label.textContent = visible ? "笔迹" : "笔迹(隐藏)";
+}
+syncInkVisibilityButton(documentInkOverlay?.isInkVisible ?? true);
+documentInkOverlay?.onVisibilityChange((visible) => {
+  if (activePane === "primary") syncInkVisibilityButton(visible);
+});
+btnToggleInkVisibility?.addEventListener("click", () => {
+  const next = focusedInkOverlay()?.toggleInkVisible();
+  if (typeof next === "boolean") syncInkVisibilityButton(next);
 });
 
 function syncActiveNoteView(): void {
@@ -906,6 +1122,21 @@ function syncActiveNoteView(): void {
 }
 
 // 自动化测试钩子：把当前文档绑定到指定路径（等价于"打开过该文件"）
+// 自动化测试钩子：暴露分栏操作，便于 E2E 驱动
+(window as any).__MARKWEAVE_TEST_SPLIT__ = {
+  open: (docId: string) => openSplitWith(docId),
+  close: () => closeSplit({ restoreToPrimary: true }),
+  state: () => ({
+    open: splitIsOpen(),
+    secondaryDocId,
+    secondaryTabIds: [...secondaryTabIds],
+    focused: activePane,
+    secondaryText: secondaryEditor?.getMarkdown() ?? "",
+    inkStrokes: (getDocumentInk(editor.getState().doc)?.strokes ?? []).length,
+    inkSelected: documentInkOverlay?.selectionCount ?? 0,
+  }),
+};
+
 (window as any).__MARKWEAVE_TEST_BIND__ = (filePath: string) => {
   const doc = documents.find((d) => d.id === activeDocId);
   if (!doc) return false;
@@ -917,6 +1148,7 @@ function syncActiveNoteView(): void {
 
 // 监听源码编辑器输入，实时同步修改并防抖保存
 sourceEditor.addEventListener("input", () => {
+  sourceRevision++;
   const doc = documents.find((d) => d.id === activeDocId);
   if (doc) {
     if (doc.content !== sourceEditor.value) {
@@ -942,59 +1174,6 @@ sourceEditor.addEventListener("input", () => {
   }
 });
 
-// 注入文件列表交互样式（悬停删除按钮与行内重命名输入框）
-const fileItemStyle = document.createElement("style");
-fileItemStyle.textContent = `
-  .ty-file-item {
-    position: relative;
-    user-select: none;
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    padding: 6px 12px;
-    font-size: 13px;
-    border-radius: 4px;
-    cursor: pointer;
-    color: var(--text-color);
-  }
-  .ty-file-title {
-    flex: 1;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-  .ty-file-delete-btn {
-    display: none;
-    background: transparent;
-    border: none;
-    cursor: pointer;
-    padding: 2px 4px;
-    border-radius: 3px;
-    color: #999;
-    align-items: center;
-    justify-content: center;
-    margin-left: auto;
-  }
-  .ty-file-delete-btn:hover {
-    color: #e53935;
-    background: rgba(229, 57, 53, 0.1);
-  }
-  .ty-file-item:hover .ty-file-delete-btn {
-    display: inline-flex;
-  }
-  .ty-file-rename-input {
-    flex: 1;
-    border: 1px solid var(--primary-color, #4285f4);
-    border-radius: 3px;
-    padding: 1px 4px;
-    font-size: 13px;
-    outline: none;
-    background: var(--bg-color, #fff);
-    color: var(--text-color, #333);
-  }
-`;
-document.head.appendChild(fileItemStyle);
-
 // 渲染文件列表
 function updateSelectionStats(): void {
   const selection = editor.getSelectionText();
@@ -1011,7 +1190,7 @@ function updateSelectionStats(): void {
 
 function pruneInactivePlaceholders(): void {
   const idle = new Set(documents
-    .filter((doc) => doc.id !== activeDocId && isBlankTemporaryDocument(doc))
+    .filter((doc) => doc.id !== activeDocId && !secondaryTabIds.includes(doc.id) && isBlankTemporaryDocument(doc))
     .map((doc) => doc.id));
   if (idle.size) {
     documents = documents.filter((doc) => !idle.has(doc.id));
@@ -1021,6 +1200,7 @@ function pruneInactivePlaceholders(): void {
 }
 
 function syncTabsFromDocuments(): void {
+  paperSources.retain(documents);
   pruneInactivePlaceholders();
   syncActiveNoteView();
   const current = documents.find((d) => d.id === activeDocId);
@@ -1035,56 +1215,13 @@ function syncTabsFromDocuments(): void {
 }
 
 function renderTabs(): void {
-  if (tabState.tabs.length === 0) {
-    tabStrip.style.display = "none";
-    docTitleEl.hidden = false;
-    // 清空 DOM，否则隐藏的旧标签仍然留在文档里（可被查询、可能被误点）
-    tabStrip.innerHTML = "";
-    return;
+  // 兼容旧调用：标签栏现在由分栏渲染器统一维护（含右侧组）
+  if (typeof renderPrimaryTabs === "function") {
+    renderPrimaryTabs();
   }
-  docTitleEl.hidden = true;
-  tabStrip.style.display = "flex";
-  tabStrip.innerHTML = "";
-
-  tabState.tabs.forEach((tab) => {
-    const el = document.createElement("div");
-    el.className = `ty-tab${tab.docId === tabState.activeTabId ? " active" : ""}${
-      tab.dirty ? " is-dirty" : ""
-    }`;
-    el.setAttribute("data-doc-id", tab.docId);
-
-    const label = document.createElement("span");
-    label.className = "ty-tab-title";
-    label.textContent = tab.title;
-    label.title = tab.title;
-
-    const close = document.createElement("button");
-    close.className = "ty-tab-close";
-    close.textContent = "×";
-    close.title = "关闭标签";
-    close.addEventListener("mousedown", (e) => e.preventDefault());
-    close.addEventListener("click", (e) => {
-      e.stopPropagation();
-      void requestTabClose(closeTab(tabState, tab.docId));
-    });
-
-    el.appendChild(label);
-    el.appendChild(close);
-    el.addEventListener("click", () => switchDocument(tab.docId));
-    el.addEventListener("auxclick", (e) => {
-      if (e.button === 1) {
-        e.preventDefault();
-        void requestTabClose(closeTab(tabState, tab.docId));
-      }
-    });
-    // 右键：关闭 / 关闭其他 / 关闭右侧 / 关闭全部
-    el.addEventListener("contextmenu", (e) => {
-      e.preventDefault();
-      e.stopPropagation();
-      openTabContextMenu(tab.docId, e.clientX, e.clientY);
-    });
-    tabStrip.appendChild(el);
-  });
+  if (typeof renderSecondaryTabs === "function") {
+    renderSecondaryTabs();
+  }
 }
 
 /** 重新打开最近关闭的标签 */
@@ -1248,16 +1385,225 @@ function closeTabsRightOf(keepId: string): void {
  * 因此「关闭其他文档」在只有一个标签时确实无事可做，需要把原因说清楚，
  * 而不是给一个不知为何灰掉的菜单项。
  */
+function saveDocOrganizerState(): void {
+  try {
+    localStorage.setItem(DOC_ORGANIZER_STORAGE_KEY, JSON.stringify(docOrganizerState));
+  } catch {
+    /* ignore */
+  }
+}
+
+function saveWorkspaceTreeCustomOrder(): void {
+  try {
+    localStorage.setItem(WORKSPACE_TREE_ORDER_STORAGE_KEY, JSON.stringify(wsTreeCustomOrder));
+  } catch {
+    /* ignore */
+  }
+}
+
+function visibleWorkspaceDocuments(): StoredDocument[] {
+  return documents.filter((doc) => !isBlankTemporaryDocument(doc));
+}
+
+function syncOrganizerWithDocuments(persistDocs = false): string[] {
+  const visibleIds = visibleWorkspaceDocuments().map((d) => d.id);
+  docOrganizerState = normalizeDocOrganizerState(docOrganizerState, visibleIds);
+  saveDocOrganizerState();
+  if (persistDocs) {
+    const orderedIds = orderedDocIdsFromOrganizer(docOrganizerState, visibleIds);
+    documents = reorderDocumentsByIds(documents, orderedIds);
+    flushSave();
+  }
+  return visibleIds;
+}
+
+function moveDocToOrganizerGroup(docId: string, groupId: string | null): void {
+  const visibleIds = visibleWorkspaceDocuments().map((d) => d.id);
+  docOrganizerState = assignDocToGroup(docOrganizerState, visibleIds, docId, groupId);
+  const orderedIds = orderedDocIdsFromOrganizer(docOrganizerState, visibleIds);
+  documents = reorderDocumentsByIds(documents, orderedIds);
+  saveDocOrganizerState();
+  flushSave();
+  renderFileList();
+}
+
+async function promptCreateDocGroup(initialDocIds: readonly string[] = []): Promise<void> {
+  const name = await promptDialog(
+    "输入收纳目录名称（创建后可直接将文件拖拽进该目录，支持一键折叠与排序）",
+    "项目资料",
+    { title: "新建收纳目录", confirmLabel: "创建" }
+  );
+  if (name === null || !name.trim()) return;
+  const visibleIds = visibleWorkspaceDocuments().map((d) => d.id);
+  const created = createDocFolderGroup(docOrganizerState, visibleIds, name.trim(), initialDocIds);
+  docOrganizerState = created.state;
+  const orderedIds = orderedDocIdsFromOrganizer(docOrganizerState, visibleIds);
+  documents = reorderDocumentsByIds(documents, orderedIds);
+  saveDocOrganizerState();
+  flushSave();
+  renderFileList();
+}
+
+async function renameOrganizerGroupDialog(group: DocFolderGroup): Promise<void> {
+  const next = await promptDialog("输入新的目录名称", group.name, {
+    title: "重命名收纳目录",
+    confirmLabel: "确定",
+  });
+  if (next === null || !next.trim() || next.trim() === group.name) return;
+  docOrganizerState = renameDocFolderGroup(docOrganizerState, group.id, next.trim());
+  saveDocOrganizerState();
+  renderFileList();
+}
+
+function dissolveOrganizerGroup(groupId: string): void {
+  const visibleIds = visibleWorkspaceDocuments().map((d) => d.id);
+  docOrganizerState = dissolveDocFolderGroup(docOrganizerState, visibleIds, groupId);
+  const orderedIds = orderedDocIdsFromOrganizer(docOrganizerState, visibleIds);
+  documents = reorderDocumentsByIds(documents, orderedIds);
+  saveDocOrganizerState();
+  flushSave();
+  renderFileList();
+}
+
+function toggleAllSidebarFolders(collapsed: boolean): void {
+  const hasWorkspaceSection = Boolean(workspaceRoot && workspaceFiles.length > 0);
+  const wsTree = hasWorkspaceSection
+    ? buildWorkspaceFolderTree(
+        workspaceFiles.slice(0, 300),
+        workspaceRoot ? wsTreeCustomOrder[workspaceRoot] : undefined
+      )
+    : [];
+  const hasDocsSection = visibleWorkspaceDocuments().length > 0;
+  const allKeys = collectAllCollapsibleKeys(
+    wsTree,
+    docOrganizerState,
+    hasWorkspaceSection,
+    hasDocsSection
+  );
+  docOrganizerState = setAllOrganizerKeysCollapsed(docOrganizerState, allKeys, collapsed);
+  saveDocOrganizerState();
+  renderFileList();
+}
+
+function clearSidebarDropMarkers(): void {
+  fileListContainer
+    .querySelectorAll(".is-dragging, .is-drop-before, .is-drop-after, .is-drop-inside")
+    .forEach((el) => el.classList.remove("is-dragging", "is-drop-before", "is-drop-after", "is-drop-inside"));
+}
+
+function openDocGroupContextMenu(group: DocFolderGroup, x: number, y: number): void {
+  openMenuAt(
+    { left: x, right: x, top: y, bottom: y, width: 0, height: 0 },
+    [
+      {
+        label: isOrganizerKeyCollapsed(docOrganizerState, `group:${group.id}`) ? "展开目录" : "折叠目录",
+        onClick: () => {
+          docOrganizerState = toggleOrganizerKeyCollapsed(docOrganizerState, `group:${group.id}`);
+          saveDocOrganizerState();
+          renderFileList();
+        },
+      },
+      { kind: "separator" },
+      { label: "重命名目录…", onClick: () => void renameOrganizerGroupDialog(group) },
+      {
+        label: "解散目录（保留全部文档）",
+        onClick: () => dissolveOrganizerGroup(group.id),
+      },
+    ]
+  );
+}
+
+function openWorkspaceFolderContextMenu(folderRelPath: string, x: number, y: number): void {
+  const root = workspaceRoot;
+  if (!root) return;
+  const folderKey = `ws:${folderRelPath}`;
+  const fullFolderPath = joinPath(root, folderRelPath);
+  openMenuAt(
+    { left: x, right: x, top: y, bottom: y, width: 0, height: 0 },
+    [
+      {
+        label: isOrganizerKeyCollapsed(docOrganizerState, folderKey) ? "展开文件夹" : "折叠文件夹",
+        onClick: () => {
+          docOrganizerState = toggleOrganizerKeyCollapsed(docOrganizerState, folderKey);
+          saveDocOrganizerState();
+          renderFileList();
+        },
+      },
+      { kind: "separator" },
+      {
+        label: "在此新建笔记…",
+        onClick: async () => {
+          const name = await promptDialog("在当前目录新建笔记名称", "新建文档.md", { title: "新建文档" });
+          if (name === null) return;
+          const prefix = `${folderRelPath}/`;
+          const siblings = workspaceFiles
+            .filter((f) => f.relativePath.startsWith(prefix) && !f.relativePath.slice(prefix.length).includes("/"))
+            .map((f) => f.name);
+          const result = await createMarkdownFile(fullFolderPath, name, siblings);
+          if (!result.ok || !result.path) {
+            await alertDialog(`新建失败：${result.error ?? "未知错误"}`, "新建失败");
+            return;
+          }
+          await refreshWorkspace();
+          await openWorkspaceFile(result.path);
+        },
+      },
+      {
+        label: "在此新建子文件夹…",
+        onClick: async () => {
+          const subName = await promptDialog("输入子文件夹名称", "新建目录", { title: "新建子文件夹" });
+          if (subName === null || !subName.trim()) return;
+          if (!isValidFileName(subName.trim())) {
+            await alertDialog("文件夹名包含非法字符", "新建失败");
+            return;
+          }
+          const res = await createSubFolder(fullFolderPath, subName.trim());
+          if (!res.ok) {
+            await alertDialog(`创建失败：${res.error ?? "未知错误"}`, "创建失败");
+            return;
+          }
+          toast("已创建子文件夹", "success");
+          await refreshWorkspace();
+        },
+      },
+      { kind: "separator" },
+      { label: "在文件夹中显示", onClick: () => void revealPath(fullFolderPath) },
+    ]
+  );
+}
+
 function openDocumentContextMenu(docId: string, x: number, y: number): void {
   const doc = documents.find((d) => d.id === docId);
   if (!doc) return;
   const tabCount = tabState.tabs.length;
   const isTabOpen = tabState.tabs.some((tab) => tab.docId === docId);
+  const currentGroup = findGroupOfDoc(docOrganizerState, docId);
+  const groupMenuItems: MenuItem[] = [
+    ...docOrganizerState.groups.map((g) => ({
+      label: g.name,
+      checked: currentGroup?.id === g.id,
+      onClick: () => moveDocToOrganizerGroup(docId, g.id),
+    })),
+    ...(docOrganizerState.groups.length ? [{ kind: "separator" as const }] : []),
+    {
+      label: "新建收纳目录并移入…",
+      onClick: () => void promptCreateDocGroup([docId]),
+    },
+    ...(currentGroup
+      ? [
+          {
+            label: `从「${currentGroup.name}」移出到根目录`,
+            onClick: () => moveDocToOrganizerGroup(docId, null),
+          },
+        ]
+      : []),
+  ];
 
   openMenuAt(
     { left: x, right: x, top: y, bottom: y, width: 0, height: 0 },
     [
       { label: "打开", onClick: () => switchDocument(docId) },
+      { label: "收纳到目录", submenu: groupMenuItems },
       { kind: "separator" },
       {
         label: isTabOpen ? "关闭" : "关闭（未打开）",
@@ -1345,10 +1691,18 @@ function openWorkspaceFileContextMenu(file: FlatFile, x: number, y: number): voi
 function openTabContextMenu(docId: string, x: number, y: number): void {
   const index = tabState.tabs.findIndex((tab) => tab.docId === docId);
   const hasRight = index >= 0 && index < tabState.tabs.length - 1;
+  // 右侧编辑器是懒创建的，这里只看文档是否与左栏不同即可
+  const canSplit = Boolean(secondaryMountEl) && docId !== activeDocId;
 
   openMenuAt(
     { left: x, right: x, top: y, bottom: y, width: 0, height: 0 },
     [
+      {
+        label: "在右侧分栏打开",
+        disabled: !canSplit,
+        onClick: () => openSplitWith(docId),
+      },
+      { kind: "separator" },
       {
         label: "关闭",
         shortcut: "Ctrl+W",
@@ -1384,6 +1738,13 @@ function openTabContextMenu(docId: string, x: number, y: number): void {
 
 /** 在当前标签之间循环（Ctrl+Tab / Ctrl+Shift+Tab） */
 function cycleActiveTab(direction: 1 | -1): void {
+  if (activePane === "secondary" && splitIsOpen()) {
+    if (secondaryTabIds.length < 2 || !secondaryDocId) return;
+    const index = secondaryTabIds.indexOf(secondaryDocId);
+    const nextIndex = (Math.max(0, index) + direction + secondaryTabIds.length) % secondaryTabIds.length;
+    switchSecondaryDocument(secondaryTabIds[nextIndex]);
+    return;
+  }
   if (tabState.tabs.length < 2) return;
   const next = cycleTab(tabState, direction);
   if (next === tabState) return;
@@ -1403,9 +1764,14 @@ document.addEventListener("keydown", (event) => {
     return;
   }
 
-  // Ctrl+W：关闭当前标签（不退出应用）
+  // Ctrl+W：关闭当前标签（不退出应用）；右栏有焦点时只关闭右栏
   if (!event.shiftKey && event.key.toLowerCase() === "w") {
     event.preventDefault();
+    if (activePane === "secondary" && splitIsOpen() && secondaryDocId) {
+      const doc = documents.find((item) => item.id === secondaryDocId);
+      if (doc) void requestSecondaryClose(doc);
+      return;
+    }
     if (tabState.activeTabId) void requestTabClose(closeTab(tabState, tabState.activeTabId));
     return;
   }
@@ -1417,245 +1783,647 @@ document.addEventListener("keydown", (event) => {
   }
 });
 
+function attachWorkspaceNodeDrag(
+  row: HTMLElement,
+  relPath: string,
+  parentPath: string,
+  siblingKeys: string[],
+  root: string
+): void {
+  row.draggable = true;
+  row.addEventListener("dragstart", (event) => {
+    if ((event.target as HTMLElement | null)?.closest(".ty-file-delete-btn, .ty-file-rename-input")) {
+      event.preventDefault();
+      return;
+    }
+    activeSidebarDrag = { kind: "ws-node", parentPath, relPath };
+    row.classList.add("is-dragging");
+    if (event.dataTransfer) {
+      event.dataTransfer.setData("application/x-markweave-sidebar", relPath);
+      event.dataTransfer.effectAllowed = "move";
+    }
+  });
+  row.addEventListener("dragover", (event) => {
+    if (activeSidebarDrag?.kind !== "ws-node") return;
+    if (activeSidebarDrag.parentPath !== parentPath || activeSidebarDrag.relPath === relPath) return;
+    event.preventDefault();
+    if (event.dataTransfer) event.dataTransfer.dropEffect = "move";
+    const rect = row.getBoundingClientRect();
+    const before = event.clientY < rect.top + rect.height / 2;
+    clearSidebarDropMarkers();
+    row.classList.add(before ? "is-drop-before" : "is-drop-after");
+  });
+  row.addEventListener("dragleave", (event) => {
+    if (!row.contains(event.relatedTarget as Node | null)) {
+      row.classList.remove("is-drop-before", "is-drop-after");
+    }
+  });
+  row.addEventListener("drop", (event) => {
+    if (activeSidebarDrag?.kind !== "ws-node") return;
+    if (activeSidebarDrag.parentPath !== parentPath || activeSidebarDrag.relPath === relPath) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const rect = row.getBoundingClientRect();
+    const placement = event.clientY < rect.top + rect.height / 2 ? "before" : "after";
+    const draggedKey = activeSidebarDrag.relPath;
+    activeSidebarDrag = null;
+    clearSidebarDropMarkers();
+    const rootMap = wsTreeCustomOrder[root] ?? {};
+    rootMap[parentPath] = reorderSiblingKeys(siblingKeys, draggedKey, relPath, placement);
+    wsTreeCustomOrder[root] = rootMap;
+    saveWorkspaceTreeCustomOrder();
+    renderFileList();
+  });
+  row.addEventListener("dragend", () => {
+    activeSidebarDrag = null;
+    clearSidebarDropMarkers();
+  });
+}
+
+function attachDocOrganizerDrag(row: HTMLElement, token: string, allowInside: boolean): void {
+  row.draggable = true;
+  row.setAttribute("data-org-token", token);
+  row.addEventListener("dragstart", (event) => {
+    if ((event.target as HTMLElement | null)?.closest(".ty-file-delete-btn, .ty-file-rename-input, button")) {
+      event.preventDefault();
+      return;
+    }
+    activeSidebarDrag = { kind: "doc-item", token };
+    row.classList.add("is-dragging");
+    if (event.dataTransfer) {
+      event.dataTransfer.setData("application/x-markweave-sidebar", token);
+      event.dataTransfer.effectAllowed = "move";
+    }
+  });
+  row.addEventListener("dragover", (event) => {
+    if (activeSidebarDrag?.kind !== "doc-item" || activeSidebarDrag.token === token) return;
+    event.preventDefault();
+    if (event.dataTransfer) event.dataTransfer.dropEffect = "move";
+    const rect = row.getBoundingClientRect();
+    const relY = rect.height > 0 ? (event.clientY - rect.top) / rect.height : 0.5;
+    let placement: OrganizerPlacement = relY < 0.5 ? "before" : "after";
+    if (allowInside && activeSidebarDrag.token.startsWith("doc:")) {
+      if (relY >= 0.25 && relY <= 0.75) placement = "inside";
+      else placement = relY < 0.25 ? "before" : "after";
+    }
+    clearSidebarDropMarkers();
+    row.classList.add(
+      placement === "inside" ? "is-drop-inside" : placement === "before" ? "is-drop-before" : "is-drop-after"
+    );
+  });
+  row.addEventListener("dragleave", (event) => {
+    if (!row.contains(event.relatedTarget as Node | null)) {
+      row.classList.remove("is-drop-before", "is-drop-after", "is-drop-inside");
+    }
+  });
+  row.addEventListener("drop", (event) => {
+    if (activeSidebarDrag?.kind !== "doc-item" || activeSidebarDrag.token === token) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const rect = row.getBoundingClientRect();
+    const relY = rect.height > 0 ? (event.clientY - rect.top) / rect.height : 0.5;
+    let placement: OrganizerPlacement = relY < 0.5 ? "before" : "after";
+    if (allowInside && activeSidebarDrag.token.startsWith("doc:")) {
+      if (relY >= 0.25 && relY <= 0.75) placement = "inside";
+      else placement = relY < 0.25 ? "before" : "after";
+    }
+    const draggedToken = activeSidebarDrag.token;
+    activeSidebarDrag = null;
+    clearSidebarDropMarkers();
+
+    const visibleIds = visibleWorkspaceDocuments().map((d) => d.id);
+    docOrganizerState = moveOrganizerItem(docOrganizerState, visibleIds, draggedToken, token, placement);
+    documents = reorderDocumentsByIds(documents, orderedDocIdsFromOrganizer(docOrganizerState, visibleIds));
+    saveDocOrganizerState();
+    flushSave();
+    renderFileList();
+  });
+  row.addEventListener("dragend", () => {
+    activeSidebarDrag = null;
+    clearSidebarDropMarkers();
+  });
+  // 非鼠标指针（触摸/手写笔）拖拽兜底
+  row.addEventListener("pointerdown", (downEvent) => {
+    if (downEvent.pointerType === "mouse" || downEvent.button !== 0) return;
+    if ((downEvent.target as HTMLElement | null)?.closest(".ty-file-delete-btn, .ty-file-rename-input, button")) {
+      return;
+    }
+    const startX = downEvent.clientX;
+    const startY = downEvent.clientY;
+    let dragging = false;
+    const onMove = (moveEvent: PointerEvent) => {
+      if (moveEvent.pointerId !== downEvent.pointerId) return;
+      if (!dragging && Math.hypot(moveEvent.clientX - startX, moveEvent.clientY - startY) < 8) return;
+      dragging = true;
+      activeSidebarDrag = { kind: "doc-item", token };
+      row.classList.add("is-dragging");
+      const hit = document.elementFromPoint(moveEvent.clientX, moveEvent.clientY)?.closest<HTMLElement>("[data-org-token]");
+      clearSidebarDropMarkers();
+      if (hit && hit.dataset.orgToken && hit.dataset.orgToken !== token) {
+        const hitAllowInside = hit.dataset.orgToken.startsWith("group:") && token.startsWith("doc:");
+        const r = hit.getBoundingClientRect();
+        const ry = r.height > 0 ? (moveEvent.clientY - r.top) / r.height : 0.5;
+        const p: OrganizerPlacement = hitAllowInside
+          ? (ry >= 0.25 && ry <= 0.75 ? "inside" : ry < 0.25 ? "before" : "after")
+          : (ry < 0.5 ? "before" : "after");
+        hit.classList.add(p === "inside" ? "is-drop-inside" : p === "before" ? "is-drop-before" : "is-drop-after");
+      }
+    };
+    const finish = (upEvent: PointerEvent) => {
+      if (upEvent.pointerId !== downEvent.pointerId) return;
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", finish);
+      window.removeEventListener("pointercancel", finish);
+      const hit = dragging
+        ? document.elementFromPoint(upEvent.clientX, upEvent.clientY)?.closest<HTMLElement>("[data-org-token]")
+        : null;
+      clearSidebarDropMarkers();
+      activeSidebarDrag = null;
+      if (!dragging || !hit?.dataset.orgToken || hit.dataset.orgToken === token) return;
+      const targetTok = hit.dataset.orgToken;
+      const hitAllowInside = targetTok.startsWith("group:") && token.startsWith("doc:");
+      const r = hit.getBoundingClientRect();
+      const ry = r.height > 0 ? (upEvent.clientY - r.top) / r.height : 0.5;
+      const p: OrganizerPlacement = hitAllowInside
+        ? (ry >= 0.25 && ry <= 0.75 ? "inside" : ry < 0.25 ? "before" : "after")
+        : (ry < 0.5 ? "before" : "after");
+      const visibleIds = visibleWorkspaceDocuments().map((d) => d.id);
+      docOrganizerState = moveOrganizerItem(docOrganizerState, visibleIds, token, targetTok, p);
+      documents = reorderDocumentsByIds(documents, orderedDocIdsFromOrganizer(docOrganizerState, visibleIds));
+      saveDocOrganizerState();
+      flushSave();
+      renderFileList();
+    };
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", finish);
+    window.addEventListener("pointercancel", finish);
+  });
+}
+
+function createFolderGlyphSvg(): string {
+  return `<svg class="ty-file-folder-svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>`;
+}
+
+function createSectionHeaderEl(sectionKey: string, label: string, count: number): HTMLElement {
+  const collapsed = isOrganizerKeyCollapsed(docOrganizerState, sectionKey);
+  const header = document.createElement("div");
+  header.className = "ty-file-section-header";
+  header.setAttribute("data-section-key", sectionKey);
+  header.setAttribute("role", "button");
+  header.setAttribute("aria-expanded", String(!collapsed));
+
+  const chevron = document.createElement("span");
+  chevron.className = `ty-file-folder-chevron${collapsed ? " is-collapsed" : ""}`;
+  chevron.textContent = "▾";
+
+  const title = document.createElement("span");
+  title.className = "ty-file-group-title";
+  title.textContent = `${label} (${count})`;
+
+  header.appendChild(chevron);
+  header.appendChild(title);
+  header.addEventListener("click", () => {
+    docOrganizerState = toggleOrganizerKeyCollapsed(docOrganizerState, sectionKey);
+    saveDocOrganizerState();
+    renderFileList();
+  });
+  return header;
+}
+
+function renderWorkspaceTreeNodes(
+  nodes: readonly FileTreeNode[],
+  parentPath: string,
+  depth: number,
+  fileByPath: Map<string, FlatFile>,
+  root: string
+): void {
+  const siblingKeys = nodes.map((n) => n.path);
+
+  nodes.forEach((node) => {
+    if (node.type === "folder") {
+      const folderKey = `ws:${node.path}`;
+      const collapsed = isOrganizerKeyCollapsed(docOrganizerState, folderKey);
+      const folderRow = document.createElement("div");
+      folderRow.className = "ty-file-folder-row";
+      folderRow.style.paddingLeft = `${8 + depth * 14}px`;
+      folderRow.setAttribute("data-ws-folder", node.path);
+      folderRow.setAttribute("data-ws-parent", parentPath);
+      folderRow.setAttribute("aria-expanded", String(!collapsed));
+      folderRow.title = `${node.path}（点击折叠/展开，拖动同级排序）`;
+
+      const grip = document.createElement("span");
+      grip.className = "ty-file-drag-grip";
+      grip.textContent = "⋮⋮";
+
+      const chevron = document.createElement("span");
+      chevron.className = `ty-file-folder-chevron${collapsed ? " is-collapsed" : ""}`;
+      chevron.textContent = "▾";
+
+      const icon = document.createElement("span");
+      icon.className = "ty-file-folder-icon";
+      icon.innerHTML = createFolderGlyphSvg();
+
+      const label = document.createElement("span");
+      label.className = "ty-file-folder-name";
+      label.textContent = node.name;
+
+      const badge = document.createElement("span");
+      badge.className = "ty-file-folder-badge";
+      badge.textContent = String(node.fileCount ?? 0);
+
+      folderRow.appendChild(grip);
+      folderRow.appendChild(chevron);
+      folderRow.appendChild(icon);
+      folderRow.appendChild(label);
+      folderRow.appendChild(badge);
+
+      folderRow.addEventListener("click", () => {
+        docOrganizerState = toggleOrganizerKeyCollapsed(docOrganizerState, folderKey);
+        saveDocOrganizerState();
+        renderFileList();
+      });
+      folderRow.addEventListener("contextmenu", (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        openWorkspaceFolderContextMenu(node.path, event.clientX, event.clientY);
+      });
+      attachWorkspaceNodeDrag(folderRow, node.path, parentPath, siblingKeys, root);
+      fileListContainer.appendChild(folderRow);
+
+      if (!collapsed && node.children?.length) {
+        renderWorkspaceTreeNodes(node.children, node.path, depth + 1, fileByPath, root);
+      }
+      return;
+    }
+
+    const file = node.diskPath ? fileByPath.get(node.diskPath) : undefined;
+    if (!file) return;
+    const row = document.createElement("div");
+    row.className = `ty-file-item ty-workspace-file${file.path === activeFilePath ? " active" : ""}`;
+    row.style.paddingLeft = `${10 + depth * 14}px`;
+    row.setAttribute("data-workspace-path", file.path);
+    row.setAttribute("data-ws-rel", node.path);
+    row.setAttribute("data-ws-parent", parentPath);
+    row.title = file.relativePath;
+
+    const grip = document.createElement("span");
+    grip.className = "ty-file-drag-grip";
+    grip.textContent = "⋮⋮";
+
+    const icon = document.createElement("span");
+    icon.className = "ty-file-icon";
+    icon.append(workspaceIcon("FileText"));
+
+    const label = document.createElement("span");
+    label.className = "ty-file-title";
+    label.textContent = node.name;
+
+    const actions = document.createElement("span");
+    actions.className = "ty-file-row-actions";
+
+    const renameBtn = document.createElement("button");
+    renameBtn.className = "ty-file-delete-btn";
+    renameBtn.append(workspaceIcon("Pencil", 14));
+    renameBtn.title = "重命名";
+    renameBtn.addEventListener("click", (event) => {
+      event.stopPropagation();
+      void renameWorkspaceFile(file);
+    });
+
+    const deleteBtn = document.createElement("button");
+    deleteBtn.className = "ty-file-delete-btn";
+    deleteBtn.append(workspaceIcon("Trash2", 14));
+    deleteBtn.title = "删除（移入回收站）";
+    deleteBtn.addEventListener("click", (event) => {
+      event.stopPropagation();
+      void deleteWorkspaceFile(file);
+    });
+
+    actions.appendChild(renameBtn);
+    actions.appendChild(deleteBtn);
+
+    row.appendChild(grip);
+    row.appendChild(icon);
+    row.appendChild(label);
+    row.appendChild(actions);
+    row.addEventListener("click", () => void openWorkspaceFile(file.path));
+    row.addEventListener("contextmenu", (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      openWorkspaceFileContextMenu(file, event.clientX, event.clientY);
+    });
+    attachWorkspaceNodeDrag(row, node.path, parentPath, siblingKeys, root);
+    fileListContainer.appendChild(row);
+  });
+}
+
+function createWorkspaceDocRow(doc: StoredDocument, depth: number): HTMLElement {
+  // 点的含义与标签页一致：只有「有未保存修改」才画点。
+  const itemEl = document.createElement("div");
+  itemEl.className = `ty-file-item ${doc.id === activeDocId ? "active" : ""}${
+    doc.dirty ? " is-dirty" : ""
+  }${depth > 0 ? " is-grouped" : ""}`;
+  if (depth > 0) itemEl.style.paddingLeft = `${10 + depth * 16}px`;
+  itemEl.setAttribute("data-id", doc.id);
+
+  const gripSpan = document.createElement("span");
+  gripSpan.className = "ty-file-drag-grip";
+  gripSpan.textContent = "⋮⋮";
+
+  const iconSpan = document.createElement("span");
+  iconSpan.className = "ty-file-icon";
+  iconSpan.append(workspaceIcon("FileText"));
+
+  const titleSpan = document.createElement("span");
+  titleSpan.className = "ty-file-title";
+  titleSpan.textContent = doc.title;
+  titleSpan.title = doc.dirty ? "有未保存的修改（双击重命名，拖动可排序或收纳）" : "双击重命名，拖动可排序或收纳";
+
+  const deleteBtn = document.createElement("button");
+  deleteBtn.className = "ty-file-delete-btn";
+  deleteBtn.title = "删除文档";
+  deleteBtn.setAttribute("data-id", doc.id);
+  deleteBtn.innerHTML = `
+    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+      <polyline points="3 6 5 6 21 6"></polyline>
+      <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path>
+    </svg>
+  `;
+
+  const startRename = () => {
+    itemEl.draggable = false;
+    const inputEl = document.createElement("input");
+    inputEl.type = "text";
+    inputEl.className = "ty-file-rename-input";
+    inputEl.value = doc.title;
+
+    let finished = false;
+    const finishRename = (save: boolean) => {
+      if (finished) return;
+      finished = true;
+      if (save) {
+        let newTitle = inputEl.value.trim();
+        if (newTitle && newTitle !== doc.title) {
+          if (!/\.md$/i.test(newTitle)) {
+            newTitle = `${newTitle}.md`;
+          }
+          doc.title = newTitle;
+          delete doc.temporary;
+          tabState = updateTabTitle(tabState, doc.id, doc.title, doc.dirty);
+          renderTabs();
+          doc.updatedAt = Date.now();
+          if (doc.id === activeDocId) {
+            syncTitle(doc.title);
+          }
+          scheduleSave();
+        }
+      }
+      renderFileList();
+    };
+
+    inputEl.addEventListener("keydown", (ke) => {
+      if (ke.key === "Enter") {
+        ke.preventDefault();
+        finishRename(true);
+      } else if (ke.key === "Escape") {
+        ke.preventDefault();
+        finishRename(false);
+      }
+    });
+    inputEl.addEventListener("blur", () => finishRename(true));
+    inputEl.addEventListener("click", (ce) => ce.stopPropagation());
+    inputEl.addEventListener("dblclick", (de) => de.stopPropagation());
+
+    itemEl.replaceChild(inputEl, titleSpan);
+    deleteBtn.style.display = "none";
+    inputEl.focus();
+    const dotIdx = doc.title.lastIndexOf(".");
+    if (dotIdx > 0) {
+      inputEl.setSelectionRange(0, dotIdx);
+    } else {
+      inputEl.select();
+    }
+  };
+
+  titleSpan.addEventListener("dblclick", (e) => {
+    e.stopPropagation();
+    startRename();
+  });
+
+  itemEl.addEventListener("dblclick", (e) => {
+    if ((e.target as HTMLElement).closest(".ty-file-delete-btn")) return;
+    e.stopPropagation();
+    startRename();
+  });
+
+  deleteBtn.addEventListener("click", async (e) => {
+    e.stopPropagation();
+    if (documents.length <= 1) {
+      toast("工作区至少需要保留一篇文档", "error");
+      return;
+    }
+    const confirmed = await confirmDialog(`确定要删除文档「${doc.title}」吗？`, {
+      title: "删除文档",
+      confirmLabel: "删除",
+      danger: true,
+    });
+    if (!confirmed) return;
+
+    const isDeletingActive = doc.id === activeDocId;
+    const deletedIndex = documents.findIndex((d) => d.id === doc.id);
+    documents = documents.filter((d) => d.id !== doc.id);
+
+    tabState = closeTab(tabState, doc.id);
+    syncSplitAfterDocRemoval();
+
+    if (isDeletingActive) {
+      const nextIndex = Math.min(deletedIndex, documents.length - 1);
+      const nextDoc = documents[nextIndex];
+      activeDocId = nextDoc.id;
+      syncTitle(nextDoc.title);
+      editor.setMarkdown(nextDoc.content, { resetHistory: true, resetScroll: true });
+      if (!nextDoc.dirty) recordEditorBaseline(nextDoc, editor.getMarkdown());
+      if (isSourceMode) {
+        sourceEditor.value = nextDoc.content;
+      }
+    }
+
+    renderTabs();
+    renderFileList();
+    scheduleSave();
+  });
+
+  itemEl.addEventListener("click", (e) => {
+    if (
+      (e.target as HTMLElement).closest(".ty-file-delete-btn") ||
+      (e.target as HTMLElement).closest(".ty-file-rename-input")
+    ) {
+      return;
+    }
+    switchDocument(doc.id);
+  });
+  itemEl.addEventListener("contextmenu", (event) => {
+    event.preventDefault();
+    event.stopPropagation();
+    openDocumentContextMenu(doc.id, event.clientX, event.clientY);
+  });
+
+  itemEl.appendChild(gripSpan);
+  itemEl.appendChild(iconSpan);
+  itemEl.appendChild(titleSpan);
+  itemEl.appendChild(deleteBtn);
+  attachDocOrganizerDrag(itemEl, `doc:${doc.id}`, false);
+  return itemEl;
+}
+
 function renderFileList() {
-  const membership = JSON.stringify(documents.filter((doc) => !isBlankTemporaryDocument(doc))
-    .map(({ id, filePath, title }) => [id, filePath, title]));
+  const visibleDocs = visibleWorkspaceDocuments();
+  const membership = JSON.stringify(visibleDocs.map(({ id, filePath, title }) => [id, filePath, title]));
   const libraryChanged = membership !== indexedDocumentList;
   indexedDocumentList = membership;
   assistant?.sync(libraryChanged);
   sidebarSearch?.invalidate();
+  syncOrganizerWithDocuments(false);
   fileListContainer.innerHTML = "";
 
-  // 已打开的文件夹：展示工作区文件（点击直接读盘）
+  // 已打开的文件夹：以分层树形目录展示工作区文件，支持目录折叠与同级拖拽排序
   if (workspaceRoot && workspaceFiles.length > 0) {
-    const header = document.createElement("div");
-    header.className = "ty-file-group-title";
-    header.textContent = `工作区文件 (${workspaceFiles.length})`;
-    fileListContainer.appendChild(header);
+    fileListContainer.appendChild(createSectionHeaderEl("sec:workspace", "工作区文件", workspaceFiles.length));
+    if (!isOrganizerKeyCollapsed(docOrganizerState, "sec:workspace")) {
+      const slice = workspaceFiles.slice(0, 300);
+      const fileByPath = new Map(slice.map((f) => [f.path, f]));
+      const tree = buildWorkspaceFolderTree(slice, wsTreeCustomOrder[workspaceRoot]);
+      renderWorkspaceTreeNodes(tree, "", 0, fileByPath, workspaceRoot);
 
-    workspaceFiles.slice(0, 300).forEach((file) => {
-      const row = document.createElement("div");
-      row.className = `ty-file-item ty-workspace-file${
-        file.path === activeFilePath ? " active" : ""
-      }`;
-      row.setAttribute("data-workspace-path", file.path);
-      row.title = file.relativePath;
+      if (workspaceFiles.length > 300) {
+        const more = document.createElement("div");
+        more.className = "ty-file-group-title";
+        more.textContent = `…另有 ${workspaceFiles.length - 300} 个文件，可用搜索查找`;
+        fileListContainer.appendChild(more);
+      }
+    }
+
+    fileListContainer.appendChild(createSectionHeaderEl("sec:docs", "工作区文档", visibleDocs.length));
+  }
+
+  if (workspaceRoot && workspaceFiles.length > 0 && isOrganizerKeyCollapsed(docOrganizerState, "sec:docs")) {
+    return;
+  }
+
+  const docById = new Map(visibleDocs.map((doc) => [doc.id, doc]));
+  const groupById = new Map(docOrganizerState.groups.map((g) => [g.id, g]));
+
+  for (const token of docOrganizerState.rootOrder) {
+    if (token.startsWith("group:")) {
+      const group = groupById.get(token.slice("group:".length));
+      if (!group) continue;
+      const collapsed = isOrganizerKeyCollapsed(docOrganizerState, token);
+      const folderRow = document.createElement("div");
+      folderRow.className = "ty-file-folder-row is-doc-group";
+      folderRow.setAttribute("data-group-id", group.id);
+      folderRow.setAttribute("aria-expanded", String(!collapsed));
+      folderRow.title = `${group.name}（点击折叠/展开，将文档拖入以收纳）`;
+
+      const grip = document.createElement("span");
+      grip.className = "ty-file-drag-grip";
+      grip.textContent = "⋮⋮";
+
+      const chevron = document.createElement("span");
+      chevron.className = `ty-file-folder-chevron${collapsed ? " is-collapsed" : ""}`;
+      chevron.textContent = "▾";
 
       const icon = document.createElement("span");
-      icon.className = "ty-file-icon";
-      icon.textContent = "📄";
+      icon.className = "ty-file-folder-icon";
+      icon.innerHTML = createFolderGlyphSvg();
 
       const label = document.createElement("span");
-      label.className = "ty-file-title";
-      label.textContent = file.relativePath;
+      label.className = "ty-file-folder-name";
+      label.textContent = group.name;
+
+      const badge = document.createElement("span");
+      badge.className = "ty-file-folder-badge";
+      badge.textContent = String(group.docIds.length);
 
       const actions = document.createElement("span");
       actions.className = "ty-file-row-actions";
 
       const renameBtn = document.createElement("button");
+      renameBtn.type = "button";
       renameBtn.className = "ty-file-delete-btn";
-      renameBtn.textContent = "✎";
-      renameBtn.title = "重命名";
-      renameBtn.addEventListener("click", (event) => {
-        event.stopPropagation();
-        void renameWorkspaceFile(file);
+      renameBtn.append(workspaceIcon("Pencil", 14));
+      renameBtn.title = "重命名目录";
+      renameBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        void renameOrganizerGroupDialog(group);
       });
 
-      const deleteBtn = document.createElement("button");
-      deleteBtn.className = "ty-file-delete-btn";
-      deleteBtn.textContent = "🗑";
-      deleteBtn.title = "删除（移入回收站）";
-      deleteBtn.addEventListener("click", (event) => {
-        event.stopPropagation();
-        void deleteWorkspaceFile(file);
+      const dissolveBtn = document.createElement("button");
+      dissolveBtn.type = "button";
+      dissolveBtn.className = "ty-file-delete-btn";
+      dissolveBtn.textContent = "⤴";
+      dissolveBtn.title = "解散目录（文档移回根层级）";
+      dissolveBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        dissolveOrganizerGroup(group.id);
       });
 
       actions.appendChild(renameBtn);
-      actions.appendChild(deleteBtn);
+      actions.appendChild(dissolveBtn);
 
-      row.appendChild(icon);
-      row.appendChild(label);
-      row.appendChild(actions);
-      row.addEventListener("click", () => void openWorkspaceFile(file.path));
-      row.addEventListener("contextmenu", (event) => {
+      folderRow.appendChild(grip);
+      folderRow.appendChild(chevron);
+      folderRow.appendChild(icon);
+      folderRow.appendChild(label);
+      folderRow.appendChild(badge);
+      folderRow.appendChild(actions);
+
+      folderRow.addEventListener("click", (e) => {
+        if ((e.target as HTMLElement | null)?.closest(".ty-file-row-actions")) return;
+        docOrganizerState = toggleOrganizerKeyCollapsed(docOrganizerState, token);
+        saveDocOrganizerState();
+        renderFileList();
+      });
+      folderRow.addEventListener("contextmenu", (event) => {
         event.preventDefault();
         event.stopPropagation();
-        openWorkspaceFileContextMenu(file, event.clientX, event.clientY);
+        openDocGroupContextMenu(group, event.clientX, event.clientY);
       });
-      fileListContainer.appendChild(row);
-    });
+      attachDocOrganizerDrag(folderRow, token, true);
+      fileListContainer.appendChild(folderRow);
 
-    if (workspaceFiles.length > 300) {
-      const more = document.createElement("div");
-      more.className = "ty-file-group-title";
-      more.textContent = `…另有 ${workspaceFiles.length - 300} 个文件，可用搜索查找`;
-      fileListContainer.appendChild(more);
-    }
-
-    const divider = document.createElement("div");
-    divider.className = "ty-file-group-title";
-    divider.textContent = "工作区文档";
-    fileListContainer.appendChild(divider);
-  }
-
-  documents.forEach((doc) => {
-    if (isBlankTemporaryDocument(doc)) return;
-    // 点的含义与标签页一致：只有「有未保存修改」才画点。
-    // 不能用它表示"已打开"——用户会误以为文件被改过。
-    const itemEl = document.createElement("div");
-    itemEl.className = `ty-file-item ${doc.id === activeDocId ? "active" : ""}${
-      doc.dirty ? " is-dirty" : ""
-    }`;
-    itemEl.setAttribute("data-id", doc.id);
-
-    const iconSpan = document.createElement("span");
-    iconSpan.className = "ty-file-icon";
-    iconSpan.textContent = "📄";
-
-    const titleSpan = document.createElement("span");
-    titleSpan.className = "ty-file-title";
-    titleSpan.textContent = doc.title;
-    titleSpan.title = doc.dirty ? "有未保存的修改（双击重命名）" : "双击重命名";
-
-    const deleteBtn = document.createElement("button");
-    deleteBtn.className = "ty-file-delete-btn";
-    deleteBtn.title = "删除文档";
-    deleteBtn.setAttribute("data-id", doc.id);
-    deleteBtn.innerHTML = `
-      <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-        <polyline points="3 6 5 6 21 6"></polyline>
-        <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path>
-      </svg>
-    `;
-
-    const startRename = () => {
-      const inputEl = document.createElement("input");
-      inputEl.type = "text";
-      inputEl.className = "ty-file-rename-input";
-      inputEl.value = doc.title;
-
-      let finished = false;
-      const finishRename = (save: boolean) => {
-        if (finished) return;
-        finished = true;
-        if (save) {
-          let newTitle = inputEl.value.trim();
-          if (newTitle && newTitle !== doc.title) {
-            if (!/\.md$/i.test(newTitle)) {
-              newTitle = `${newTitle}.md`;
-            }
-            doc.title = newTitle;
-            delete doc.temporary;
-            tabState = updateTabTitle(tabState, doc.id, doc.title, doc.dirty);
-            renderTabs();
-            doc.updatedAt = Date.now();
-            if (doc.id === activeDocId) {
-              syncTitle(doc.title);
-            }
-            scheduleSave();
+      if (!collapsed) {
+        if (group.docIds.length === 0) {
+          const emptyHint = document.createElement("div");
+          emptyHint.className = "ty-file-folder-empty";
+          emptyHint.textContent = "将文档拖入此目录…";
+          attachDocOrganizerDrag(emptyHint, token, true);
+          fileListContainer.appendChild(emptyHint);
+        } else {
+          for (const memberId of group.docIds) {
+            const member = docById.get(memberId);
+            if (member) fileListContainer.appendChild(createWorkspaceDocRow(member, 1));
           }
         }
-        renderFileList();
-      };
-
-      inputEl.addEventListener("keydown", (ke) => {
-        if (ke.key === "Enter") {
-          ke.preventDefault();
-          finishRename(true);
-        } else if (ke.key === "Escape") {
-          ke.preventDefault();
-          finishRename(false);
-        }
-      });
-      inputEl.addEventListener("blur", () => finishRename(true));
-      inputEl.addEventListener("click", (ce) => ce.stopPropagation());
-      inputEl.addEventListener("dblclick", (de) => de.stopPropagation());
-
-      itemEl.replaceChild(inputEl, titleSpan);
-      deleteBtn.style.display = "none";
-      inputEl.focus();
-      const dotIdx = doc.title.lastIndexOf(".");
-      if (dotIdx > 0) {
-        inputEl.setSelectionRange(0, dotIdx);
-      } else {
-        inputEl.select();
       }
-    };
+      continue;
+    }
 
-    titleSpan.addEventListener("dblclick", (e) => {
-      e.stopPropagation();
-      startRename();
-    });
-
-    itemEl.addEventListener("dblclick", (e) => {
-      if ((e.target as HTMLElement).closest(".ty-file-delete-btn")) return;
-      e.stopPropagation();
-      startRename();
-    });
-
-    deleteBtn.addEventListener("click", async (e) => {
-      e.stopPropagation();
-      if (documents.length <= 1) {
-        toast("工作区至少需要保留一篇文档", "error");
-        return;
-      }
-      const confirmed = await confirmDialog(`确定要删除文档「${doc.title}」吗？`, {
-        title: "删除文档",
-        confirmLabel: "删除",
-        danger: true,
-      });
-      if (!confirmed) return;
-
-      const isDeletingActive = doc.id === activeDocId;
-      const deletedIndex = documents.findIndex((d) => d.id === doc.id);
-      documents = documents.filter((d) => d.id !== doc.id);
-
-      // 文档没了，对应的标签也必须一起移除：
-      // 否则点击残留标签会走到 switchDocument 并抛「document not found」。
-      tabState = closeTab(tabState, doc.id);
-
-      if (isDeletingActive) {
-        const nextIndex = Math.min(deletedIndex, documents.length - 1);
-        const nextDoc = documents[nextIndex];
-        activeDocId = nextDoc.id;
-        syncTitle(nextDoc.title);
-        editor.setMarkdown(nextDoc.content, { resetHistory: true, resetScroll: true });
-        if (isSourceMode) {
-          sourceEditor.value = nextDoc.content;
-        }
-      }
-
-      renderTabs();
-      renderFileList();
-      scheduleSave();
-    });
-
-    itemEl.addEventListener("click", (e) => {
-      if (
-        (e.target as HTMLElement).closest(".ty-file-delete-btn") ||
-        (e.target as HTMLElement).closest(".ty-file-rename-input")
-      ) {
-        return;
-      }
-      switchDocument(doc.id);
-    });
-    // 右键：同样提供关闭单个 / 关闭其他 / 关闭全部
-    itemEl.addEventListener("contextmenu", (event) => {
-      event.preventDefault();
-      event.stopPropagation();
-      openDocumentContextMenu(doc.id, event.clientX, event.clientY);
-    });
-
-    itemEl.appendChild(iconSpan);
-    itemEl.appendChild(titleSpan);
-    itemEl.appendChild(deleteBtn);
-    fileListContainer.appendChild(itemEl);
-  });
+    if (token.startsWith("doc:")) {
+      const doc = docById.get(token.slice("doc:".length));
+      if (doc) fileListContainer.appendChild(createWorkspaceDocRow(doc, 0));
+    }
+  }
 }
 
 // 切换文档函数
 function switchDocument(newDocId: string) {
   if (newDocId === activeDocId) return;
+  // 该文档已在右侧分栏打开：不再在主栏重复打开，直接切到右栏对应标签并聚焦
+  if (secondaryEditor && secondaryTabIds.includes(newDocId)) {
+    focusPane("secondary");
+    switchSecondaryDocument(newDocId);
+    return;
+  }
   if (!commitDrawingText()) {
     tabState = activateTab(tabState, activeDocId);
     renderTabs();
@@ -1668,6 +2436,7 @@ function switchDocument(newDocId: string) {
     return;
   }
 
+  capturePrimaryContent();
   const result = applyDocumentSwitch({
     documents,
     activeDocId,
@@ -1688,9 +2457,15 @@ function switchDocument(newDocId: string) {
   // 切换文档后重建基线：载入的内容与保存在内存里的写法可能有细微差异
   // （例如末尾换行），不重建的话切回来会被误判成"有未保存修改"。
   if (!nextDoc.dirty) {
-    nextDoc.savedContent = editor.getMarkdown();
+    recordEditorBaseline(nextDoc, editor.getMarkdown());
   }
   syncTabsFromDocuments();
+  activePane = "primary";
+  documentInkOverlay?.setPaneFocused(true);
+  secondaryInkOverlay?.setPaneFocused(false);
+  btnDocumentInk.setAttribute("aria-pressed", String(documentInkOverlay?.isDrawing ?? false));
+  document.body.classList.toggle("is-drawing-mode", Boolean(documentInkOverlay?.isDrawing));
+  syncInkVisibilityButton(documentInkOverlay?.isInkVisible ?? true);
 
   if (isSourceMode) {
     sourceEditor.value = result.contentForNextDoc;
@@ -1701,11 +2476,935 @@ function switchDocument(newDocId: string) {
   scheduleBacklinksRefresh();
 }
 
+/* ================= 分栏（VS Code 式左右标签组） ================= */
+
+const SPLIT_RATIO_KEY = "markweave_split_ratio";
+const secondaryTabStrip = document.getElementById("tab-strip-secondary") as HTMLElement | null;
+const secondaryTabGroupEl = document.getElementById("secondary-tab-group") as HTMLElement | null;
+const paneSplitterEl = document.getElementById("pane-splitter") as HTMLElement | null;
+const secondaryScrollerEl = document.getElementById("editor-scroller-secondary") as HTMLElement | null;
+
+function loadSplitRatio(): number {
+  const raw = Number(localStorage.getItem(SPLIT_RATIO_KEY));
+  return Number.isFinite(raw) && raw >= 0.2 && raw <= 0.8 ? raw : 0.5;
+}
+
+function persistSplitRatio(): void {
+  try {
+    localStorage.setItem(SPLIT_RATIO_KEY, String(Math.round(splitRatio * 1000) / 1000));
+  } catch {
+    /* ignore */
+  }
+}
+
+function paneEditorOf(pane: PaneId): MarkWeaveEditor {
+  return pane === "secondary" && secondaryEditor ? secondaryEditor : editor;
+}
+
+/** 当前真正应当响应用户命令的编辑器（源码模式下仍返回主编辑器） */
+function focusedEditor(): MarkWeaveEditor {
+  return isSourceMode ? editor : paneEditorOf(activePane);
+}
+
+/**
+ * 执行一次撤销/重做，并在墨迹条数变化时给出提示。
+ *
+ * 撤墨迹本身走的是同一条 ProseMirror 历史栈（画笔画完用 closeHistory 收尾），
+ * 但用户反馈「按下没反应」——因为正文里没有可见变化。这里补一条轻提示。
+ */
+/** 当前活动分栏的笔迹层（绘图按钮、显示开关都作用于它） */
+function focusedInkOverlay(): DocumentInkOverlay | null {
+  return activePane === "secondary" && secondaryInkOverlay ? secondaryInkOverlay : documentInkOverlay;
+}
+
+function runHistoryWithInkFeedback(redo: boolean, target: MarkWeaveEditor = focusedEditor()): void {
+  // 提示统一由 onHistoryApplied 发出，这里只负责执行
+  target.applyHistory(redo);
+}
+
+function focusedDocId(): string {
+  if (isSourceMode) return activeDocId;
+  return activePane === "secondary" && secondaryDocId ? secondaryDocId : activeDocId;
+}
+
+function splitIsOpen(): boolean {
+  return Boolean(secondaryDocId && secondaryTabIds.length > 0 && (secondaryEditor || splitPending));
+}
+
+/** 根据分栏状态调整 DOM 与分隔条 */
+function applySplitLayout(): void {
+  // 右栏文档被删除后同步裁剪右栏标签列表，若为空则自动收起分栏
+  secondaryTabIds = secondaryTabIds.filter((id) => documents.some((doc) => doc.id === id));
+  if (!secondaryTabIds.length) {
+    if (secondaryDocId) {
+      secondaryDocId = null;
+      activePane = "primary";
+      secondaryEditor?.setMarkdown("", { resetHistory: true, resetScroll: true });
+    }
+  } else if (!secondaryDocId || !secondaryTabIds.includes(secondaryDocId)) {
+    secondaryDocId = secondaryTabIds.at(-1) ?? null;
+    const fallback = secondaryDocId ? documents.find((doc) => doc.id === secondaryDocId) : undefined;
+    if (fallback && secondaryEditor) {
+      secondaryEditor.setMarkdown(fallback.content, { resetHistory: true, resetScroll: true });
+      if (!fallback.dirty) recordEditorBaseline(fallback, secondaryEditor.getMarkdown());
+      secondaryInkOverlay?.refresh(fallback.id);
+    }
+  }
+  const open = splitIsOpen();
+  if (editorBody) editorBody.classList.toggle("has-split", open);
+  if (secondaryTabGroupEl) secondaryTabGroupEl.hidden = !open;
+  // 右栏 scroller 不用 hidden：hidden 的元素无法接收拖拽，用户就没法把标签拖过去。
+  // 改用 class 控制显示，同时保持它整块作为分栏落点。
+  if (secondaryScrollerEl) secondaryScrollerEl.classList.toggle("is-split-closed", !open);
+  if (paneSplitterEl) paneSplitterEl.hidden = !open;
+  if (open) {
+    const ratio = Math.min(0.8, Math.max(0.2, splitRatio));
+    const primary = document.getElementById("editor-scroller-primary") as HTMLElement | null;
+    if (primary) primary.style.flex = `1 1 ${(1 - ratio) * 100}%`;
+    if (secondaryScrollerEl) secondaryScrollerEl.style.flex = `0 0 ${ratio * 100}%`;
+    const primaryGroup = document.querySelector<HTMLElement>(".ty-tab-group[data-pane='primary']");
+    if (primaryGroup) primaryGroup.style.flex = `1 1 ${(1 - ratio) * 100}%`;
+    if (secondaryTabGroupEl) secondaryTabGroupEl.style.flex = `0 0 ${ratio * 100}%`;
+  } else {
+    const primary = document.getElementById("editor-scroller-primary") as HTMLElement | null;
+    if (primary) primary.style.flex = "";
+    if (secondaryScrollerEl) secondaryScrollerEl.style.flex = "";
+    const primaryGroupEl = document.querySelector<HTMLElement>(".ty-tab-group[data-pane='primary']");
+    if (primaryGroupEl) primaryGroupEl.style.flex = "";
+    if (secondaryTabGroupEl) secondaryTabGroupEl.style.flex = "";
+  }
+  renderPrimaryTabs();
+  renderSecondaryTabs();
+  if (!open) activePane = "primary";
+}
+
+/** 切换右侧分栏当前显示的标签文档 */
+function switchSecondaryDocument(docId: string): void {
+  if (!secondaryEditor || !secondaryTabIds.includes(docId)) return;
+  if (docId === secondaryDocId) {
+    focusPane("secondary");
+    secondaryEditor.focus();
+    return;
+  }
+  if (!commitDrawingText()) {
+    renderSecondaryTabs();
+    return;
+  }
+  captureSecondaryContent();
+  const next = documents.find((item) => item.id === docId);
+  if (!next) return;
+  secondaryDocId = docId;
+  secondaryEditor.setMarkdown(next.content, { resetHistory: true, resetScroll: true });
+  if (!next.dirty) recordEditorBaseline(next, secondaryEditor.getMarkdown());
+  secondaryInkOverlay?.setAvailable(true);
+  secondaryInkOverlay?.refresh(next.id);
+  focusPane("secondary");
+  secondaryEditor.focus();
+  renderFileList();
+  scheduleSave();
+}
+
+/** 在右侧分栏打开或追加某个文档标签 */
+function openSplitWith(docId: string, insertBeforeId: string | null = null): void {
+  if (!documents.some((doc) => doc.id === docId)) return;
+  if (!secondaryMountEl) return;
+  if (secondaryTabIds.includes(docId) && secondaryEditor) {
+    switchSecondaryDocument(docId);
+    return;
+  }
+  // 若被拖的文档正是主栏「当前正在显示的那一篇」，才拒绝。
+  // 注意 activeDocId 与 tabState.activeTabId 在多次切换后可能短暂不一致，
+  // 因此以「主栏实际渲染的文档」为准（activeDocId 才是编辑器内容来源）。
+  if (docId === activeDocId && activePane === "primary") {
+    toast("同一文档不能在左右两栏同时打开", "info");
+    return;
+  }
+  if (!commitDrawingText()) return;
+  capturePrimaryContent();
+  captureSecondaryContent();
+  // 从主栏标签里摘掉该文档（它现在归右栏），并同步 tabState 的激活项，
+  // 避免 activeDocId / activeTabId 再次失步。
+  if (tabState.tabs.some((tab) => tab.docId === docId)) {
+    tabState = closeTab(tabState, docId);
+    if (!tabState.activeTabId && tabState.tabs.length) {
+      tabState = { ...tabState, activeTabId: tabState.tabs[0].docId };
+    }
+    renderPrimaryTabs();
+  }
+  const doc = documents.find((item) => item.id === docId)!;
+  if (!secondaryTabIds.includes(docId)) {
+    const insertIdx = insertBeforeId ? secondaryTabIds.indexOf(insertBeforeId) : -1;
+    if (insertIdx >= 0) {
+      secondaryTabIds = [
+        ...secondaryTabIds.slice(0, insertIdx),
+        docId,
+        ...secondaryTabIds.slice(insertIdx),
+      ];
+    } else {
+      secondaryTabIds = [...secondaryTabIds, docId];
+    }
+  }
+  secondaryDocId = docId;
+  // 让容器先可见，再创建/写入编辑器：ProseMirror 需要在可见布局里接管输入
+  splitPending = true;
+  applySplitLayout();
+  let created: MarkWeaveEditor | null = null;
+  try {
+    created = ensureSecondaryEditor();
+  } catch (err) {
+    console.error("创建右侧编辑器失败", err);
+    toast("无法创建右侧分栏：" + (err instanceof Error ? err.message : String(err)), "error");
+  }
+  splitPending = false;
+  if (!created) {
+    secondaryTabIds = secondaryTabIds.filter((id) => id !== docId);
+    secondaryDocId = secondaryTabIds.at(-1) ?? null;
+    applySplitLayout();
+    return;
+  }
+  created.setMarkdown(doc.content, { resetHistory: true, resetScroll: true });
+  if (!doc.dirty) recordEditorBaseline(doc, created.getMarkdown());
+  activePane = "secondary";
+  applySplitLayout();
+  // 右栏文档切换后必须刷新它自己的笔迹层（否则仍显示上一篇的笔迹）
+  secondaryInkOverlay?.setAvailable(true);
+  secondaryInkOverlay?.refresh(doc.id);
+  focusPane("secondary");
+  created.focus();
+  renderFileList();
+  scheduleSave();
+}
+
+/** 关闭右侧分栏；可选把全部右栏标签移回主栏 */
+function closeSplit(options: { restoreToPrimary?: boolean } = {}): void {
+  const restoreIds = [...secondaryTabIds];
+  if (!secondaryEditor && !restoreIds.length) return;
+  if (secondaryEditor && !secondaryEditor.commitMwCanvasText()) return;
+  captureSecondaryContent();
+  secondaryDocId = null;
+  secondaryTabIds = [];
+  secondaryEditor?.setMarkdown("", { resetHistory: true, resetScroll: true });
+  activePane = "primary";
+  if (options.restoreToPrimary && restoreIds.length) {
+    const previousPrimaryActive = tabState.activeTabId;
+    for (const id of restoreIds) {
+      const doc = documents.find((item) => item.id === id);
+      if (doc) {
+        tabState = openTab(tabState, { docId: doc.id, title: doc.title, dirty: doc.dirty, pinned: false });
+      }
+    }
+    if (previousPrimaryActive && tabState.tabs.some((tab) => tab.docId === previousPrimaryActive)) {
+      tabState = activateTab(tabState, previousPrimaryActive);
+    }
+  }
+  // 关键：让主栏的 activeDocId 与 tabState.activeTabId 重新对齐。
+  // 否则后续「同一文档不能重复打开」等判断会因两个 id 不同步而误判。
+  const primaryId = tabState.activeTabId && documents.some((d) => d.id === tabState.activeTabId)
+    ? tabState.activeTabId
+    : (documents.some((d) => d.id === activeDocId) ? activeDocId : tabState.tabs[0]?.docId ?? null);
+  if (primaryId && primaryId !== activeDocId) {
+    activeDocId = primaryId;
+    const next = documents.find((d) => d.id === activeDocId);
+    if (next) {
+      syncTitle(next.title);
+      editor.setMarkdown(next.content, { resetHistory: true, resetScroll: true });
+      if (!next.dirty) recordEditorBaseline(next, editor.getMarkdown());
+      syncActiveNoteView();
+      renderOutline(editor.getHeadings());
+    }
+  }
+  applySplitLayout();
+  focusPane("primary");
+  secondaryInkOverlay?.setAvailable(false);
+  renderFileList();
+  editor.focus();
+  scheduleSave();
+}
+
+/** 聚焦某栏：同步焦点态、标题、大纲/状态栏与全局命令的目标 */
+function bindPaneFocus(mount: HTMLElement, pane: PaneId): void {
+  const activate = () => {
+    // 同一栏内移动光标时，编辑器自己的选区事件会更新格式栏和统计信息。
+    if (activePane !== pane) focusPane(pane);
+  };
+  mount.addEventListener("focusin", activate);
+  mount.addEventListener("pointerdown", activate);
+}
+
+function focusPane(pane: PaneId): void {
+  if (pane === "secondary" && !splitIsOpen()) return;
+  activePane = pane;
+  assistant?.sync();
+  if (editorBody) editorBody.classList.toggle("pane-focused-secondary", pane === "secondary");
+  const id = pane === "secondary" ? secondaryDocId : activeDocId;
+  const doc = id ? documents.find((item) => item.id === id) : undefined;
+  if (doc) syncTitle(doc.title);
+  renderPrimaryTabs();
+  renderSecondaryTabs();
+  if (pane === "primary" && doc) {
+    // 主栏接管大纲、状态栏与反向引用
+    renderOutline(editor.getHeadings());
+    syncActiveNoteView();
+    updateSelectionStats();
+  }
+  documentInkOverlay?.setPaneFocused(pane === "primary");
+  secondaryInkOverlay?.setPaneFocused(pane === "secondary");
+  const activeOverlay = focusedInkOverlay();
+  btnDocumentInk.setAttribute("aria-pressed", String(activeOverlay?.isDrawing ?? false));
+  document.body.classList.toggle("is-drawing-mode", Boolean(activeOverlay?.isDrawing));
+  // 焦点切换后，显示/隐藏按钮要反映当前分栏的笔迹可见性
+  syncInkVisibilityButton(activeOverlay?.isInkVisible ?? true);
+}
+
+/**
+ * 把主编辑器里正在编辑的文档内容落回文档对象（切换文档 / 切换分栏前调用），
+ * 保证另一栏读到的不是旧内容。
+ */
+function capturePrimaryContent(): void {
+  if (isSourceMode) return;
+  const doc = documents.find((item) => item.id === activeDocId);
+  if (!doc) return;
+  const md = editor.getMarkdown();
+  if (doc.content !== md) {
+    doc.content = md;
+    doc.dirty = isContentDirty(doc);
+    doc.updatedAt = Date.now();
+  }
+}
+
+function captureSecondaryContent(): void {
+  if (!secondaryEditor || !secondaryDocId) return;
+  const doc = documents.find((item) => item.id === secondaryDocId);
+  if (!doc) return;
+  const md = secondaryEditor.getMarkdown();
+  if (doc.content !== md) {
+    doc.content = md;
+    doc.dirty = isContentDirty(doc);
+    doc.updatedAt = Date.now();
+  }
+}
+
+/**
+ * 文档被删除后清理分栏：右栏文档消失时收起分栏。
+ * 删除流程不走 switchDocument，必须显式调用。
+ */
+function syncSplitAfterDocRemoval(): void {
+  if (!secondaryTabIds.length && !secondaryDocId) return;
+  const remaining = secondaryTabIds.filter((id) => documents.some((doc) => doc.id === id));
+  if (!remaining.length) {
+    closeSplit();
+    return;
+  }
+  secondaryTabIds = remaining;
+  if (!secondaryDocId || !remaining.includes(secondaryDocId)) {
+    const nextDoc = documents.find((doc) => doc.id === remaining[0]);
+    secondaryDocId = nextDoc?.id ?? null;
+    if (nextDoc && secondaryEditor) {
+      secondaryEditor.setMarkdown(nextDoc.content, { resetHistory: true, resetScroll: true });
+      if (!nextDoc.dirty) recordEditorBaseline(nextDoc, secondaryEditor.getMarkdown());
+      secondaryInkOverlay?.refresh(nextDoc.id);
+    }
+  }
+  renderSecondaryTabs();
+}
+
+/* ---------- 标签栏渲染（两个组共用一套渲染） ---------- */
+
+interface TabStripHandlers {
+  isActive: (docId: string) => boolean;
+  onActivate: (docId: string) => void;
+  onClose: (docId: string, event: MouseEvent | KeyboardEvent) => void;
+  onContextMenu: (docId: string, x: number, y: number) => void;
+}
+
+function renderTabStrip(
+  strip: HTMLElement,
+  docIds: string[],
+  pane: PaneId,
+  handlers: TabStripHandlers
+): void {
+  if (docIds.length === 0) {
+    strip.style.display = "none";
+    if (strip.firstChild) strip.replaceChildren();
+    lastActiveTabByPane[pane] = null;
+    return;
+  }
+  strip.style.display = "flex";
+  const docs = new Map(documents.map(doc => [doc.id, doc]));
+  const tabs = docIds.flatMap(id => {
+    const doc = docs.get(id);
+    return doc ? [{ id, title: doc.title, dirty: !!doc.dirty, active: handlers.isActive(id) }] : [];
+  });
+  const activeEl = reconcileTabs(strip, tabs, (el, close, docId) => {
+    close.addEventListener("mousedown", (e) => e.preventDefault());
+    close.addEventListener("click", (e) => {
+      e.stopPropagation();
+      handlers.onClose(docId, e);
+    });
+
+    // 按下时只切焦点态，绝不重建标签 DOM（否则会取消正在进行的拖拽）
+    el.addEventListener("mousedown", () => setPaneFocusOnly(pane));
+    el.addEventListener("click", () => handlers.onActivate(docId));
+    el.addEventListener("auxclick", (e) => {
+      if (e.button === 1) {
+        e.preventDefault();
+        handlers.onClose(docId, e);
+      }
+    });
+    el.addEventListener("contextmenu", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      handlers.onContextMenu(docId, e.clientX, e.clientY);
+    });
+
+    // 拖拽：拖出本条即开始；具体落点由标签栏/编辑区的绑定器处理
+    el.addEventListener("dragstart", (event) => {
+      event.dataTransfer?.setData("application/x-markweave-tab", JSON.stringify({ docId, pane }));
+      if (event.dataTransfer) event.dataTransfer.effectAllowed = "move";
+      el.classList.add("is-dragging");
+      document.body.classList.add("is-dragging-tab");
+    });
+    el.addEventListener("dragend", () => {
+      endTabVisualDrag();
+    });
+    // 手写笔 / 触控：HTML5 drag 在这些输入下几乎不触发，改用 Pointer Events。
+    // 与鼠标路径并存：鼠标走原生 drag，其余指针类型走下面这套。
+    el.addEventListener("pointerdown", (event) => {
+      if (event.pointerType === "mouse" || event.button !== 0) return;
+      beginTabPointerDrag(event, docId, pane);
+    });
+
+  });
+  const currentActiveId = activeEl?.dataset.docId ?? null;
+  if (currentActiveId !== lastActiveTabByPane[pane]) {
+    lastActiveTabByPane[pane] = currentActiveId;
+    activeEl?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+  }
+}
+
+/**
+ * 只切换焦点态，不重建标签 DOM。
+ *
+ * mousedown 时若调用完整的 focusPane() → renderPrimaryTabs() 会把正在被
+ * 鼠标按住的标签元素整个替换掉，浏览器随即取消拖拽手势：表现为「拖动标签
+ * 没反应」，且旧元素带着监听器进入无效状态，导致之后点击失灵。
+ */
+function setPaneFocusOnly(pane: PaneId): void {
+  if (pane === "secondary" && !splitIsOpen()) return;
+  if (activePane === pane) return;
+  activePane = pane;
+  assistant?.sync();
+  if (editorBody) editorBody.classList.toggle("pane-focused-secondary", pane === "secondary");
+  // 仅更新焦点高亮，不重建
+  for (const strip of [tabStrip, secondaryTabStrip]) {
+    strip?.querySelectorAll<HTMLElement>(".ty-tab").forEach((el) => {
+      const elPane = el.getAttribute("data-pane");
+      el.classList.toggle("is-pane-focused", elPane === pane);
+    });
+  }
+}
+
+/** 栏内/跨栏拖拽的悬停目标：整个标签栏与编辑区都可接收 */
+/** 清理标签拖拽的临时视觉状态 */
+/** 当前通过指针拖拽的标签（手写笔 / 触控路径共用） */
+let dragTabPayload: { docId: string; pane: PaneId } | null = null;
+let dragTabPointer: { pointerId: number; startX: number; startY: number; active: boolean } | null = null;
+
+function endTabVisualDrag(): void {
+  document.body.classList.remove("is-dragging-tab");
+  document.querySelectorAll(".ty-tab.is-dragging, .is-drop-zone, .is-drop-target")
+    .forEach((node) => node.classList.remove("is-dragging", "is-drop-zone", "is-drop-target"));
+  dragTabPayload = null;
+}
+
+function beginTabPointerDrag(event: PointerEvent, docId: string, pane: PaneId): void {
+  dragTabPointer = { pointerId: event.pointerId, startX: event.clientX, startY: event.clientY, active: false };
+  dragTabPayload = { docId, pane };
+}
+
+/** 指针拖拽：移动时按坐标判定落点，抬起时提交 */
+function handleTabPointerMove(event: PointerEvent): void {
+  const tracking = dragTabPointer;
+  if (!tracking || event.pointerId !== tracking.pointerId) return;
+  if (!tracking.active) {
+    if (Math.hypot(event.clientX - tracking.startX, event.clientY - tracking.startY) < 8) return;
+    tracking.active = true;
+    document.body.classList.add("is-dragging-tab");
+    document.querySelector<HTMLElement>(`.ty-tab[data-doc-id="${CSS.escape(dragTabPayload?.docId ?? "")}"]`)?.classList.add("is-dragging");
+  }
+  event.preventDefault();
+  // 高亮指针下方的落点区
+  document.querySelectorAll(".is-drop-zone").forEach((node) => node.classList.remove("is-drop-zone"));
+  resolveDropTargetAt(event.clientX, event.clientY)?.element.classList.add("is-drop-zone");
+}
+
+function handleTabPointerUp(event: PointerEvent): void {
+  const tracking = dragTabPointer;
+  if (!tracking || event.pointerId !== tracking.pointerId) return;
+  dragTabPointer = null;
+  const payload = dragTabPayload;
+  const wasActive = tracking.active;
+  if (wasActive && payload) {
+    const hit = resolveDropTargetAt(event.clientX, event.clientY);
+    if (hit) {
+      const tabEl = document.elementFromPoint(event.clientX, event.clientY)?.closest<HTMLElement>(".ty-tab");
+      const targetDocId = tabEl?.getAttribute("data-doc-id") ?? null;
+      handleTabDrop(payload, targetDocId, hit.pane);
+    }
+  }
+  endTabVisualDrag();
+}
+
+/**
+ * 根据落点坐标判定它属于哪个栏。
+ *
+ * 用几何判定而不是 DOM 命中，因为分栏关闭时右栏只有 10px 宽，
+ * 用户很难精确落在那条窄带上（截图反馈的问题）。
+ */
+function resolveDropTargetAt(x: number, y: number): { pane: PaneId; element: HTMLElement } | null {
+  const bodyRect = editorBody.getBoundingClientRect();
+  if (x < bodyRect.left || x > bodyRect.right || y < 0 || y > window.innerHeight) return null;
+  // 右栏若已展开，以分隔条位置为界；否则以「右侧 30% 或最后 80px」为右栏落点
+  const splitter = paneSplitterEl;
+  const boundary = splitIsOpen() && splitter
+    ? splitter.getBoundingClientRect().left
+    : bodyRect.right - Math.max(80, bodyRect.width * 0.3);
+  if (x >= boundary) {
+    return { pane: "secondary", element: secondaryScrollerEl ?? editorBody };
+  }
+  return { pane: "primary", element: editorBody.querySelector<HTMLElement>("#editor-scroller-primary") ?? editorBody };
+}
+
+function bindTabDropTarget(
+  target: HTMLElement,
+  pane: PaneId,
+  resolveTargetDoc: (event: DragEvent) => string | null
+): void {
+  target.addEventListener("dragover", (event) => {
+    if (!event.dataTransfer?.types.includes("application/x-markweave-tab")) return;
+    event.preventDefault();
+    event.dataTransfer.dropEffect = "move";
+    target.classList.add("is-drop-zone");
+  });
+  target.addEventListener("dragleave", (event) => {
+    if (target.contains(event.relatedTarget as Node | null)) return;
+    target.classList.remove("is-drop-zone");
+  });
+  target.addEventListener("drop", (event) => {
+    target.classList.remove("is-drop-zone");
+    const raw = event.dataTransfer?.getData("application/x-markweave-tab");
+    if (!raw) return;
+    event.preventDefault();
+    event.stopPropagation();
+    try {
+      handleTabDrop(JSON.parse(raw) as { docId: string; pane: PaneId }, resolveTargetDoc(event), pane);
+    } catch {
+      /* ignore malformed payloads */
+    }
+  });
+}
+
+/** 将右侧分栏中的单个文档标签移回主栏 */
+function moveSecondaryTabToPrimary(docId: string, insertBeforeId: string | null = null): void {
+  const idx = secondaryTabIds.indexOf(docId);
+  if (idx < 0) return;
+  if (!commitDrawingText()) return;
+  if (docId === secondaryDocId) captureSecondaryContent();
+  const doc = documents.find((item) => item.id === docId);
+  const nextSecondary = secondaryTabIds.filter((id) => id !== docId);
+  secondaryTabIds = nextSecondary;
+  if (doc) {
+    tabState = openTab(tabState, { docId: doc.id, title: doc.title, dirty: doc.dirty, pinned: false });
+    if (insertBeforeId) {
+      const order = tabState.tabs.map((tab) => tab.docId).filter((id) => id !== docId);
+      const to = order.indexOf(insertBeforeId);
+      if (to >= 0) {
+        order.splice(to, 0, docId);
+        const byId = new Map(tabState.tabs.map((tab) => [tab.docId, tab]));
+        tabState = { ...tabState, tabs: order.map((id) => byId.get(id)!) };
+      }
+    }
+  }
+  if (!nextSecondary.length) {
+    secondaryDocId = null;
+    secondaryEditor?.setMarkdown("", { resetHistory: true, resetScroll: true });
+    secondaryInkOverlay?.setAvailable(false);
+    applySplitLayout();
+    focusPane("primary");
+    switchDocument(docId);
+    return;
+  }
+  if (secondaryDocId === docId) {
+    const nextRightId = nextSecondary[Math.min(idx, nextSecondary.length - 1)];
+    const nextRightDoc = documents.find((item) => item.id === nextRightId);
+    secondaryDocId = nextRightId;
+    if (nextRightDoc && secondaryEditor) {
+      secondaryEditor.setMarkdown(nextRightDoc.content, { resetHistory: true, resetScroll: true });
+      if (!nextRightDoc.dirty) recordEditorBaseline(nextRightDoc, secondaryEditor.getMarkdown());
+      secondaryInkOverlay?.refresh(nextRightDoc.id);
+    }
+  }
+  renderTabs();
+  focusPane("primary");
+  switchDocument(docId);
+}
+
+function handleTabDrop(payload: { docId: string; pane: PaneId }, targetDocId: string | null, targetPane: PaneId): void {
+  const docId = payload.docId;
+  if (!documents.some((doc) => doc.id === docId)) return;
+  if (targetPane === "secondary" && payload.pane === "primary") {
+    openSplitWith(docId, targetDocId);
+    return;
+  }
+  if (payload.pane === targetPane) {
+    if (targetPane === "primary" && targetDocId) {
+      const order = tabState.tabs.map((tab) => tab.docId);
+      const from = order.indexOf(docId);
+      const to = order.indexOf(targetDocId);
+      if (from >= 0 && to >= 0 && from !== to) {
+        order.splice(from, 1);
+        order.splice(to, 0, docId);
+        const byId = new Map(tabState.tabs.map((tab) => [tab.docId, tab]));
+        tabState = { ...tabState, tabs: order.map((id) => byId.get(id)!) };
+        renderPrimaryTabs();
+      }
+    } else if (targetPane === "secondary" && targetDocId) {
+      const from = secondaryTabIds.indexOf(docId);
+      const to = secondaryTabIds.indexOf(targetDocId);
+      if (from >= 0 && to >= 0 && from !== to) {
+        const next = [...secondaryTabIds];
+        next.splice(from, 1);
+        next.splice(to, 0, docId);
+        secondaryTabIds = next;
+        renderSecondaryTabs();
+      }
+    }
+    return;
+  }
+  // 跨栏移动：右栏 -> 主栏
+  if (targetPane === "primary" && payload.pane === "secondary") {
+    moveSecondaryTabToPrimary(docId, targetDocId);
+  }
+}
+
+function renderPrimaryTabs(): void {
+  const activeId = tabState.activeTabId;
+  const ids = tabState.tabs.map((tab) => tab.docId);
+  renderTabStrip(tabStrip, ids, "primary", {
+    // 每个标签组各自标出当前文档（VS Code 语义）；焦点在哪一组由
+    // is-pane-focused / body.pane-focused-secondary 单独表达。
+    isActive: (docId) => docId === activeId,
+    onActivate: (docId) => {
+      focusPane("primary");
+      switchDocument(docId);
+    },
+    onClose: (docId) => {
+      void requestTabClose(closeTab(tabState, docId));
+    },
+    onContextMenu: (docId, x, y) => openTabContextMenu(docId, x, y),
+  });
+  docTitleEl.hidden = ids.length > 0 || splitIsOpen();
+}
+
+function renderSecondaryTabs(): void {
+  if (!secondaryTabStrip) return;
+  if (!secondaryTabIds.length) {
+    renderTabStrip(secondaryTabStrip, [], "secondary", {
+      isActive: () => false,
+      onActivate: () => {},
+      onClose: () => {},
+      onContextMenu: () => {},
+    });
+    return;
+  }
+  renderTabStrip(secondaryTabStrip, secondaryTabIds, "secondary", {
+    isActive: (docId) => docId === secondaryDocId,
+    onActivate: (docId) => {
+      focusPane("secondary");
+      if (docId !== secondaryDocId) switchSecondaryDocument(docId);
+      else secondaryEditor?.focus();
+    },
+    onClose: (docId) => {
+      const doc = documents.find((item) => item.id === docId);
+      if (doc) void requestSecondaryClose(doc);
+    },
+    onContextMenu: (docId, x, y) => openSecondaryTabContextMenu(docId, x, y),
+  });
+}
+
+async function requestSecondaryClose(doc: StoredDocument): Promise<void> {
+  if (!secondaryEditor || !secondaryTabIds.includes(doc.id)) return;
+  if (!commitDrawingText()) return;
+  if (doc.id === secondaryDocId) captureSecondaryContent();
+  if (needsDocumentSave(doc, readDocumentMarkdown(doc))) {
+    const choice = await promptUnsavedChanges([doc]);
+    if (choice === "cancel") return;
+    if (choice === "save") {
+      if (!await saveDocumentBeforeClose(doc.id)) return;
+    } else {
+      const file = doc.savedContent === undefined && doc.filePath
+        ? await getDesktopAPI()?.readFile?.(doc.filePath)
+        : null;
+      const saved = doc.savedContent ?? (file ? (await loadInkCompanion(file)).content : doc.filePath ? undefined : "");
+      if (saved === undefined) {
+        toast("无法读取原文件，已保留当前草稿。", "error");
+        return;
+      }
+      doc.content = doc.savedContent = saved;
+      doc.dirty = false;
+      if (doc.filePath && !isMwFile(doc.filePath) && !doc.inkCompanion) delete doc.format;
+      resetSessionBaseline(doc.id);
+    }
+  }
+  const idx = secondaryTabIds.indexOf(doc.id);
+  const remaining = secondaryTabIds.filter((id) => id !== doc.id);
+  if (!remaining.length) {
+    closeSplit({ restoreToPrimary: false });
+    if (tabState.tabs.length === 0) {
+      openBlankDocument(true);
+    }
+    return;
+  }
+  secondaryTabIds = remaining;
+  if (doc.id === secondaryDocId) {
+    const nextId = remaining[Math.min(idx, remaining.length - 1)];
+    const nextDoc = documents.find((item) => item.id === nextId);
+    secondaryDocId = nextDoc?.id ?? null;
+    if (nextDoc) {
+      secondaryEditor.setMarkdown(nextDoc.content, { resetHistory: true, resetScroll: true });
+      if (!nextDoc.dirty) recordEditorBaseline(nextDoc, secondaryEditor.getMarkdown());
+      secondaryInkOverlay?.refresh(nextDoc.id);
+    }
+  }
+  renderSecondaryTabs();
+  renderFileList();
+  scheduleSave();
+}
+
+async function closeOtherSecondaryTabs(keepId: string): Promise<void> {
+  const closingIds = secondaryTabIds.filter((id) => id !== keepId);
+  if (!closingIds.length) return;
+  if (!commitDrawingText()) return;
+  captureSecondaryContent();
+  const dirty = documents.filter((doc) => closingIds.includes(doc.id) && needsDocumentSave(doc, readDocumentMarkdown(doc)));
+  if (dirty.length) {
+    const choice = await promptUnsavedChanges(dirty);
+    if (choice === "cancel") return;
+    if (choice === "save") {
+      for (const doc of dirty) {
+        if (!await saveDocumentBeforeClose(doc.id)) return;
+      }
+    } else {
+      for (const doc of dirty) {
+        const file = doc.savedContent === undefined && doc.filePath
+          ? await getDesktopAPI()?.readFile?.(doc.filePath)
+          : null;
+        const saved = doc.savedContent ?? (file ? (await loadInkCompanion(file)).content : doc.filePath ? undefined : "");
+        if (saved === undefined) {
+          toast("无法读取原文件，已保留当前草稿。", "error");
+          return;
+        }
+        doc.content = doc.savedContent = saved;
+        doc.dirty = false;
+        if (doc.filePath && !isMwFile(doc.filePath) && !doc.inkCompanion) delete doc.format;
+        resetSessionBaseline(doc.id);
+      }
+    }
+  }
+  secondaryTabIds = [keepId];
+  if (secondaryDocId !== keepId) {
+    switchSecondaryDocument(keepId);
+  } else {
+    renderSecondaryTabs();
+  }
+  renderFileList();
+  scheduleSave();
+}
+
+function openSecondaryTabContextMenu(docId: string, x: number, y: number): void {
+  const canCloseOther = secondaryTabIds.length > 1;
+  openMenuAt(
+    { left: x, right: x, top: y, bottom: y, width: 0, height: 0 },
+    [
+      {
+        label: "关闭分栏中的此文档",
+        onClick: () => {
+          const doc = documents.find((item) => item.id === docId);
+          if (doc) void requestSecondaryClose(doc);
+        },
+      },
+      {
+        label: "关闭其他分栏标签",
+        disabled: !canCloseOther,
+        onClick: () => void closeOtherSecondaryTabs(docId),
+      },
+      { label: "移回左侧", onClick: () => moveSecondaryTabToPrimary(docId) },
+      {
+        label: "合并全部分栏标签到左侧",
+        onClick: () => closeSplit({ restoreToPrimary: true }),
+      },
+      { kind: "separator" },
+      {
+        label: "在文件夹中显示",
+        disabled: !documents.find((item) => item.id === docId)?.filePath,
+        onClick: () => {
+          const doc = documents.find((item) => item.id === docId);
+          if (doc?.filePath) void revealPath(doc.filePath);
+        },
+      },
+    ]
+  );
+}
+
+/* ---------- 视图菜单 / 快捷键入口 ---------- */
+
+/**
+ * 「在右侧分栏打开」：优先给当前文档找一个可对照的其它文档。
+ * 当前文档不能与右栏重复，所以从最近打开过的其它标签 / 工作区文档里挑一个。
+ */
+function pickSplitCandidate(): string | null {
+  const exclude = new Set([activeDocId, secondaryDocId].filter(Boolean) as string[]);
+  // 1) 主栏其它已打开标签，取最近激活顺序
+  for (let i = tabState.tabs.length - 1; i >= 0; i--) {
+    const id = tabState.tabs[i].docId;
+    if (!exclude.has(id) && documents.some((doc) => doc.id === id)) return id;
+  }
+  // 2) 最近关闭的标签
+  for (const id of tabState.closedTabs) {
+    if (!exclude.has(id) && documents.some((doc) => doc.id === id)) return id;
+  }
+  // 3) 工作区里其它非临时文档
+  const other = documents.find((doc) => !exclude.has(doc.id) && !isBlankTemporaryDocument(doc));
+  return other?.id ?? null;
+}
+
+function splitFromCommand(): void {
+  if (!ensureSecondaryEditor()) return;
+  // 已在分栏：再次触发时把另一个文档换进来
+  const candidate = pickSplitCandidate();
+  if (!candidate) {
+    toast("没有可对照的其它文档。先打开另一篇笔记再分栏。", "info");
+    return;
+  }
+  openSplitWith(candidate);
+}
+
+function toggleSplitFromCommand(): void {
+  if (splitIsOpen()) {
+    closeSplit({ restoreToPrimary: true });
+  } else {
+    splitFromCommand();
+  }
+}
+
+function focusOtherPane(): void {
+  if (!splitIsOpen()) return;
+  focusPane(activePane === "primary" ? "secondary" : "primary");
+  focusedEditor().focus();
+}
+
+/* ---------- 分隔条拖拽 ---------- */
+
+let splitterDragging = false;
+if (paneSplitterEl) {
+  paneSplitterEl.addEventListener("pointerdown", (event) => {
+    if (!splitIsOpen()) return;
+    splitterDragging = true;
+    paneSplitterEl.setPointerCapture(event.pointerId);
+    paneSplitterEl.classList.add("is-dragging");
+    document.body.classList.add("is-resizing-split");
+    event.preventDefault();
+  });
+  paneSplitterEl.addEventListener("pointermove", (event) => {
+    if (!splitterDragging || !editorBody) return;
+    const rect = editorBody.getBoundingClientRect();
+    if (!rect.width) return;
+    splitRatio = Math.min(0.8, Math.max(0.2, (rect.right - event.clientX) / rect.width));
+    applySplitLayout();
+  });
+  const endDrag = (event: PointerEvent) => {
+    if (!splitterDragging) return;
+    splitterDragging = false;
+    if (paneSplitterEl.hasPointerCapture(event.pointerId)) paneSplitterEl.releasePointerCapture(event.pointerId);
+    paneSplitterEl.classList.remove("is-dragging");
+    document.body.classList.remove("is-resizing-split");
+    persistSplitRatio();
+    secondaryEditor?.refreshImageViews?.();
+  };
+  paneSplitterEl.addEventListener("pointerup", endDrag);
+  paneSplitterEl.addEventListener("pointercancel", endDrag);
+}
+
+/* ---------- 初始化右侧编辑器 ---------- */
+
+function ensureSecondaryEditor(): MarkWeaveEditor | null {
+  if (secondaryEditor) return secondaryEditor;
+  if (!secondaryMountEl) return null;
+  secondaryEditor = createPaneEditor(secondaryMountEl, "", "secondary");
+  bindPaneFocus(secondaryMountEl, "secondary");
+
+  // 右栏独立笔迹层：挂在自己的 scroller 上，工具栏放到 noteViewControls（避免被标签重绘清空）
+  if (secondaryScrollerEl) {
+    secondaryInkOverlay = secondaryEditor.attachDocumentInk(
+      secondaryScrollerEl,
+      btnDocumentInk,
+      noteViewControls,
+      {
+        isFocusedPane: () => activePane === "secondary",
+        onActivatePane: () => focusPane("secondary"),
+      },
+    );
+    secondaryInkOverlay.setPaneFocused(activePane === "secondary");
+    secondaryInkOverlay.setAvailable(false);
+    secondaryInkOverlay.onVisibilityChange((visible) => {
+      if (activePane === "secondary") syncInkVisibilityButton(visible);
+    });
+  }
+  return secondaryEditor;
+}
+
 // 初始渲染文件列表
 // 先建标签再渲染文件列表：列表里要标出哪些文档"已在标签栏打开"，
 // 反过来会漏掉首屏那一个。
 syncTabsFromDocuments();
 renderFileList();
+
+// 拖拽落点：左右标签栏与编辑区都接收。目标文档由落点位置的标签推出。
+bindTabDropTarget(tabStrip, "primary", (event) => {
+  const el = (event.target as HTMLElement | null)?.closest<HTMLElement>(".ty-tab");
+  return el?.getAttribute("data-doc-id") ?? null;
+});
+// 右栏标签栏在分栏前是隐藏的，但拖拽落点与滚轮横滚需要在容器上就位。
+// 声明顺序上 secondaryTabStrip 稍后才有值，这里用 document 直接取，避免前向引用。
+const secondaryTabStripForDrop = document.getElementById("tab-strip-secondary") as HTMLElement | null;
+if (secondaryTabStripForDrop) {
+  bindTabDropTarget(secondaryTabStripForDrop, "secondary", (event) => {
+    const el = (event.target as HTMLElement | null)?.closest<HTMLElement>(".ty-tab");
+    return el?.getAttribute("data-doc-id") ?? null;
+  });
+}
+bindTabStripWheelScroll(tabStrip);
+bindTabStripWheelScroll(secondaryTabStrip);
+bindTabDropTarget(editorBody.querySelector<HTMLElement>("#editor-scroller-primary")!, "primary", () => null);
+bindTabDropTarget(editorBody.querySelector<HTMLElement>("#editor-scroller-secondary")!, "secondary", () => null);
+
+// 手写笔 / 触控拖拽标签的全局跟踪（鼠标仍走原生 HTML5 drag）
+window.addEventListener("pointermove", handleTabPointerMove, { passive: false });
+window.addEventListener("pointerup", handleTabPointerUp);
+window.addEventListener("pointercancel", (event) => {
+  if (dragTabPointer && event.pointerId === dragTabPointer.pointerId) {
+    dragTabPointer = null;
+    endTabVisualDrag();
+  }
+});
+
+// 分栏初始化：恢复宽度偏好。右侧编辑器在首次分栏时才创建——
+// ProseMirror 在隐藏容器里挂载时不会正确接管 DOM 观察器，
+// 必须等容器可见后再实例化，否则右栏输入不会进入编辑器状态。
+splitRatio = loadSplitRatio();
+applySplitLayout();
+editorBody.classList.remove("pane-focused-secondary");
+activePane = "primary";
 
 // 渲染实时大纲目录
 function outlineFilterInput(): HTMLInputElement | null {
@@ -1865,6 +3564,9 @@ function handleNewFile() {
 }
 
 btnNewFile.addEventListener("click", handleNewFile);
+sidebarNewGroupBtn?.addEventListener("click", () => void promptCreateDocGroup());
+sidebarExpandBtn?.addEventListener("click", () => toggleAllSidebarFolders(false));
+sidebarCollapsedBtn?.addEventListener("click", () => toggleAllSidebarFolders(true));
 
 async function loadInkCompanion(file: DesktopFile): Promise<DesktopFile> {
   const api = getDesktopAPI();
@@ -1915,6 +3617,7 @@ async function handleFileOpened(source: DesktopFile): Promise<boolean> {
   // 基线取「编辑器实际载入后的内容」，而不是磁盘原文：
   // 两者在末尾换行、行尾空白等处会有等价差异。
   current.savedContent = editor.getMarkdown();
+  paperSources.loaded(current, file.content, current.savedContent);
   current.dirty = false;
   // 重新打开同一路径时也要重新取基线快照，否则会沿用上一次会话的旧基线
   resetSessionBaseline(current.id);
@@ -1969,12 +3672,20 @@ function openLinkedOriginal(path: string, content: string, showOriginal: boolean
 /* ================= 文件夹工作区 / 搜索 ================= */
 
 function commitDrawingText(): boolean {
-  if (editor.commitMwCanvasText()) return true;
+  const primaryOk = editor.commitMwCanvasText();
+  const secondaryOk = secondaryEditor ? secondaryEditor.commitMwCanvasText() : true;
+  if (primaryOk && secondaryOk) return true;
   toast("请先完成绘图文字输入", "info");
   return false;
 }
 
+function recordEditorBaseline(doc: StoredDocument, rendered: string) {
+  if (doc.filePath) paperSources.redisplayed(doc, doc.content, rendered);
+  doc.savedContent = rendered;
+}
+
 function readDocumentMarkdown(doc: StoredDocument): string {
+  if (secondaryEditor && doc.id === secondaryDocId) return secondaryEditor.getMarkdown();
   if (doc.id !== activeDocId) return doc.content;
   return isSourceMode ? sourceEditor.value : editor.getMarkdown();
 }
@@ -2193,17 +3904,21 @@ function refreshBacklinksPanel(): void {
   }
 }
 
-async function openSearchDocument(source: SearchDocument, passage?: Passage): Promise<void> {
+async function openSearchDocument(source: SearchDocument, passage?: Passage, query?: string): Promise<void> {
   const existing = documents.find((doc) => doc.id === source.id) ??
     (source.path ? findOpenDocumentByPath(documents, source.path) : undefined);
   if (source.path && workspaceIndex.wasRemoved(source.path) && !existing?.dirty) {
     toast("原文件已移除或改名，请重新检索。", "info");
     return;
   }
+  let jumpedIntoSecondary = false;
   if (existing && passage && source.path && !existing.dirty &&
       locatePassage(readDocumentMarkdown(existing), passage) === null) {
     if (!await openWorkspaceFile(source.path)) return;
+    focusPane("primary");
   } else if (existing) {
+    jumpedIntoSecondary = Boolean(secondaryEditor && secondaryTabIds.includes(existing.id));
+    if (!jumpedIntoSecondary && activePane === "secondary") focusPane("primary");
     switchDocument(existing.id);
     activeFilePath = existing.filePath ?? null;
     renderFileList();
@@ -2213,24 +3928,35 @@ async function openSearchDocument(source: SearchDocument, passage?: Passage): Pr
   }
   if (!passage) return;
   noteView?.showNote(false);
-  const current = isSourceMode ? sourceEditor.value : editor.getMarkdown();
-  const offset = locatePassage(current, passage);
-  if (offset === null) {
+  const targetEditor = jumpedIntoSecondary && secondaryEditor ? secondaryEditor : editor;
+  const sourceModeHere = isSourceMode && targetEditor === editor;
+  const current = sourceModeHere ? sourceEditor.value : targetEditor.getMarkdown();
+  const located = locateSearchPassage(current, passage, query);
+  if (!located) {
     toast("正文已变化，请重新检索以定位原文", "info");
     return;
   }
-  const highlightEnd = passageHighlightEnd(current, offset, passage);
-  if (isSourceMode) {
+  const { offset, end: passageEnd } = located;
+  if (sourceModeHere) {
+    const range = locateQueryRangeInSlice(current, offset, passageEnd, query);
     sourceEditor.focus();
-    sourceEditor.setSelectionRange(offset, highlightEnd ?? offset);
-    sourceEditor.scrollTop = sourceTopForOffset(current, offset);
+    sourceEditor.setSelectionRange(range.from, range.to);
+    sourceEditor.scrollTop = sourceTopForOffset(current, range.from);
   } else {
-    editor.scrollToMarkdownOffset(offset, highlightEnd);
+    const { targetOffset, highlightEnd } = resolveQueryJumpRange(current, offset, passageEnd, query);
+    targetEditor.scrollToMarkdownOffset(targetOffset, highlightEnd, query);
   }
 }
 
 assistant = bindAssistant(document.querySelector<HTMLButtonElement>("#btn-ai-assistant")!, {
   mount: app,
+  translation: {
+    current: () => literatureInput(isSourceMode ? "primary" : activePane, false),
+    editTarget: currentEditTarget,
+    busy: () => translationStatus.busy,
+    importFile: () => void importAndTranslate(),
+    tools: (tab, onClose) => void openLiteratureTools(tab, isSourceMode ? "primary" : activePane, onClose),
+  },
   getCurrent: currentSearchDocument,
   getDocuments: workspaceSearchScope,
   openSettings: () => openSettingsModal("ai", "llm"),
@@ -2259,9 +3985,9 @@ sidebarSearch = new SidebarSearch(filesContainer, {
     return [...drafts, ...workspaceFiles];
   },
   load: workspaceSearchScope,
-  pick: ({ file, passage }) => {
+  pick: ({ file, passage }, query) => {
     if (passage) {
-      void openSearchDocument(passage.document, passage);
+      void openSearchDocument(passage.document, passage, query);
       return;
     }
     const draft = documents.find((doc) => doc.id === file.path);
@@ -2459,7 +4185,7 @@ async function openBrowserFile(file: File): Promise<void> {
  * 流程：预检凭证/运行时 → 解析 → 按设置写入 → 打开结果。
  * 默认不打断用户；只有开启「每次询问」时才弹保存对话框。
  */
-async function parsePdfWithMineru(pdfPath: string): Promise<void> {
+async function parsePdfWithMineru(pdfPath: string): Promise<DesktopFile | undefined> {
   if (mineruBusy) {
     showSaveStatus("已有 PDF 正在解析", "idle");
     return;
@@ -2473,6 +4199,7 @@ async function parsePdfWithMineru(pdfPath: string): Promise<void> {
 
   const settings = loadSettings();
   const mineru = settings.mineru;
+  const notePath = paneDoc(activePane)?.filePath ?? null;
 
   mineruBusy = true;
   showSaveStatus("正在解析 PDF…", "saving");
@@ -2510,28 +4237,19 @@ async function parsePdfWithMineru(pdfPath: string): Promise<void> {
       );
     }
 
-    // ---- 云端：隐私确认（每次首轮上传前问一次）----
-    if (needsUploadConsent(mode, mineru.cloudUploadConfirmed)) {
-      const ok = await confirmDialog(
-        "云端解析会把该 PDF 上传至 MinerU 服务进行识别。\n\n" +
-          `文件：${extractFileName(pdfPath)}\n\n` +
-          "解析结果通过官方 API 返回；请确认文件不包含敏感信息。是否继续？",
-        { title: "上传到云端", confirmLabel: "继续上传" }
-      );
-      if (!ok) {
-        showSaveStatus("已取消", "idle");
-        return;
-      }
-      const next = loadSettings();
-      next.mineru.cloudUploadConfirmed = true;
-      saveSettings(next);
+    // Choose per paper, independent of the OS locale. A cancelled dialog never starts an upload.
+    const language = mode === "cloud"
+      ? await (await import("./translation/dialog")).choosePdfLanguage(extractFileName(pdfPath))
+      : undefined;
+    if (language === null) {
+      showSaveStatus("已取消", "idle");
+      return;
     }
 
     // MinerU 在主进程写入笔记和图片。解析终止后临时资源才会清理。
-    const currentDoc = documents.find((d) => d.id === activeDocId);
     const location = resolveOutputLocation(mineru.location, {
       pdfPath,
-      notePath: currentDoc?.filePath ?? null,
+      notePath,
     });
     const output = {
       targetPath: joinPath(location.directory, location.fileName),
@@ -2550,7 +4268,7 @@ async function parsePdfWithMineru(pdfPath: string): Promise<void> {
             pdfPath,
             enableOcr: true,
             enableFormula: true,
-            language: "zh" === navigator.language.slice(0, 2) ? "ch" : "en",
+            language,
             output,
           });
 
@@ -2573,7 +4291,7 @@ async function parsePdfWithMineru(pdfPath: string): Promise<void> {
       toastWithAction("无法打开解析后的笔记", "查看保存位置", () => void revealLastMineruResult(), "error");
       return;
     }
-    await handleFileOpened(file);
+    if (!await handleFileOpened(file)) return;
     if (result.missingImages) {
       toast(`解析结果包缺少 ${result.missingImages} 张图片`, "error");
     }
@@ -2586,6 +4304,7 @@ async function parsePdfWithMineru(pdfPath: string): Promise<void> {
       "success",
       7500
     );
+    return file;
   } catch (error) {
     showSaveStatus("PDF 解析失败", "error");
     toast(error instanceof Error ? error.message : "无法解析 PDF", "error");
@@ -2836,6 +4555,7 @@ async function runExternalChangePass(
 
     const file = await loadInkCompanion(rawFile);
     documents = applyReload(documents, docId, file.content);
+    paperSources.forget(docId);
     const reloaded = documents.find((item) => item.id === docId);
     if (reloaded && !isMwFile(file.path)) {
       if (file.format === "mw") {
@@ -2848,6 +4568,7 @@ async function runExternalChangePass(
     }
     if (docId === activeDocId) {
       editor.setMarkdown(file.content, { resetHistory: true });
+      if (reloaded) paperSources.loaded(reloaded, file.content, editor.getMarkdown());
       if (isSourceMode) sourceEditor.value = file.content;
       syncTitle(doc.title);
     }
@@ -2936,6 +4657,7 @@ async function deleteWorkspaceFile(file: FlatFile): Promise<void> {
   if (doc) {
     documents = documents.filter((d) => d.id !== doc.id);
     tabState = closeTab(tabState, doc.id);
+    syncSplitAfterDocRemoval();
     if (activeDocId === doc.id) {
       const next = documents.find((d) => d.id === tabState.activeTabId) ?? documents[0];
       activeFilePath = next?.filePath ?? null;
@@ -3015,12 +4737,26 @@ localFileInput.addEventListener("change", () => {
 });
 
 // 侧边栏折叠切换
+let sidebarSlide: Animation | undefined;
 function setSidebarExpanded(expanded: boolean): void {
+  if (expanded === !sidebar.classList.contains("collapsed")) return;
   if (!expanded && sidebar.contains(document.activeElement)) btnToggleSidebar.focus({ preventScroll: true });
+  const main = app.querySelector<HTMLElement>(".ty-main-container")!;
+  const animate = !window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  const previousLeft = animate ? main.getBoundingClientRect().left : 0;
+  sidebarSlide?.cancel();
   sidebar.classList.toggle("collapsed", !expanded);
   sidebar.inert = !expanded;
   btnToggleSidebar.setAttribute("aria-expanded", String(expanded));
   sidebarSearch?.setVisible(expanded && !filesContainer.hidden);
+  // 布局只切换一次。反向切换从当前画面接续，避免动画期间反复排版正文和重绘墨迹。
+  if (animate) {
+    const dx = previousLeft - main.getBoundingClientRect().left;
+    sidebarSlide = main.animate(
+      [{ translate: dx + "px 0" }, { translate: "0 0" }],
+      { duration: 190, easing: "cubic-bezier(.2,.75,.25,1)" }
+    );
+  }
 }
 const toggleSidebar = () => setSidebarExpanded(sidebar.classList.contains("collapsed"));
 btnToggleSidebar.addEventListener("click", toggleSidebar);
@@ -3028,8 +4764,10 @@ btnToggleSidebar.addEventListener("click", toggleSidebar);
 // 侧边栏 Tab 切换 (大纲 vs 文件)
 document.querySelectorAll(".ty-sidebar-tab").forEach((tab) => {
   tab.addEventListener("click", () => {
-    document.querySelectorAll(".ty-sidebar-tab").forEach((t) => t.classList.remove("active"));
-    tab.classList.add("active");
+    document.querySelectorAll(".ty-sidebar-tab").forEach((t) => {
+      t.classList.toggle("active", t === tab);
+      t.setAttribute("aria-pressed", String(t === tab));
+    });
     const files = tab.getAttribute("data-tab") === "files";
     outlineContainer.hidden = files;
     filesContainer.hidden = !files;
@@ -3199,14 +4937,17 @@ function exitSourceMode(): void {
   // 顶部锚点：用与正向完全相同的镜像测量，反查「可视区顶部那个字符」
   const anchorOffset = offsetAtSourceTop(sourceText, sourceEditor.scrollTop);
 
-  editor.setMarkdown(sourceText);
-
   const doc = documents.find((d) => d.id === activeDocId);
-  if (doc && doc.content !== sourceText) {
-    doc.content = sourceText;
-    doc.dirty = true;
-    doc.updatedAt = Date.now();
-    scheduleSave();
+  // Entering and leaving source mode without typing must not run a second
+  // Markdown conversion or mark the editor's formatting changes as edits.
+  if (sourceText !== editor.getMarkdown()) {
+    editor.setMarkdown(sourceText);
+    if (doc && doc.content !== sourceText) {
+      doc.content = sourceText;
+      doc.dirty = true;
+      doc.updatedAt = Date.now();
+      scheduleSave();
+    }
   }
 
   document.body.classList.remove("is-source-mode");
@@ -3218,6 +4959,8 @@ function exitSourceMode(): void {
   // setMarkdown 之后 ProseMirror 的 DOM 要重建，等两帧再定位
   requestAnimationFrame(() =>
     requestAnimationFrame(() => {
+      // 等待期间若查找已经选中匹配项，保留刚定位的高亮行。
+      if (editor.getSearchPanel()?.isOpen() && !editor.getState().selection.empty) return;
       const spans = editor.getBlockSpans();
 
       // 字符偏移落在哪个块，就是渲染视图该顶到哪个块
@@ -3322,6 +5065,7 @@ function offsetAtSourceTop(text: string, scrollTop: number): number {
 function toggleSourceMode() {
   if (!commitDrawingText()) return;
   noteView?.showNote(false);
+  sourceRevision++;
   isSourceMode = !isSourceMode;
   if (isSourceMode) {
     enterSourceMode();
@@ -3330,6 +5074,7 @@ function toggleSourceMode() {
   }
   documentInkOverlay?.setAvailable(!isSourceMode);
   noteView?.setFormattingEnabled(!isSourceMode);
+  assistant?.sync();
 }
 
 btnToggleSource.addEventListener("click", toggleSourceMode);
@@ -3408,6 +5153,38 @@ async function fetchImageAsDataUrl(src: string): Promise<string | null> {
   } catch {
     return null;
   }
+}
+
+/**
+ * 把剪贴板 HTML 里的图片地址落盘（仅桌面版、仅已保存文档）。
+ *
+ * - data: → 直接写附件目录；
+ * - file:// / 绝对路径 → 读成字节后写附件目录；
+ * - http(s) → 先下载再写，失败则放弃（由调用方退回内联）。
+ *
+ * 返回写进 Markdown 的相对路径；任何一步失败都返回 null。
+ */
+async function persistImageSrcForDocument(src: string, docId = activeDocId): Promise<string | null> {
+  const api = getDesktopAPI();
+  if (!api?.saveImage) return null;
+  const doc = documents.find((d) => d.id === docId);
+  if (!doc?.filePath) return null;
+
+  const assetDir = sanitizeImageAssetDir(loadSettings().imageAssetDir);
+  const directory = joinPath(dirname(doc.filePath), assetDir);
+
+  // data: 直接交给主进程落盘
+  if (/^data:image\//i.test(src)) {
+    const result = await api.saveImage({ directory, dataUrl: src, name: buildArchivedImageName(new File([], "pasted-image.png")) });
+    if (result?.ok && result.path) return `${assetDir}/${extractFileName(result.path)}`;
+    return null;
+  }
+
+  const dataUrl = await readLocalImageAsDataUrl(src, doc.filePath) ?? await fetchImageAsDataUrl(src);
+  if (!dataUrl) return null;
+  const result = await api.saveImage({ directory, dataUrl, name: buildArchivedImageName(new File([], "pasted-image.png")) });
+  if (!result?.ok || !result.path) return null;
+  return `${assetDir}/${extractFileName(result.path)}`;
 }
 
 /** 图片「另存为」：交给主进程弹保存对话框 */
@@ -3545,11 +5322,11 @@ async function openUmlEditorFor(path: string): Promise<void> {
  * 只在「文档已保存到磁盘」且桌面版可用时生效；返回 null 时编辑器会退回
  * data URL 内联，行为与之前一致（至少图片不会丢）。
  */
-async function persistImageForDocument(file: File): Promise<string | null> {
+async function persistImageForDocument(file: File, docId = activeDocId): Promise<string | null> {
   const api = getDesktopAPI();
   if (!api?.saveImage) return null;
 
-  const doc = documents.find((d) => d.id === activeDocId);
+  const doc = documents.find((d) => d.id === docId);
   if (!doc?.filePath) return null;
 
   const dataUrl = await readImageAsDataUrl(file);
@@ -3571,13 +5348,13 @@ async function persistImageForDocument(file: File): Promise<string | null> {
 /** 插入代码块（菜单 Ctrl+Shift+K，与 Typora 一致） */
 function handleInsertCodeBlock() {
   showNoteEditor();
-  editor.insertCodeBlock();
+  focusedEditor().insertCodeBlock();
 }
 
 /** 插入公式块（菜单 Ctrl+Shift+M，与 Typora 一致） */
 function handleInsertMathBlock() {
   showNoteEditor();
-  editor.insertMathBlock();
+  focusedEditor().insertMathBlock();
 }
 
 /**
@@ -3800,7 +5577,9 @@ function prepareContentForDisk(content: string): string {
 
 function documentInkBackup(doc: StoredDocument, raw: string): { markdown: string; annotated: string } | undefined {
   if (!isMwDocument(doc)) return undefined;
-  const state = doc.id === activeDocId && !isSourceMode ? editor.getState().doc : null;
+  const state = doc.id === activeDocId && !isSourceMode
+    ? editor.getState().doc
+    : (doc.id === secondaryDocId && secondaryEditor ? secondaryEditor.getState().doc : null);
   const version = state
     ? { markdown: docToMarkdown(state, { includeDocumentInk: false }), ink: getDocumentInk(state) }
     : splitDocumentInk(raw);
@@ -3812,7 +5591,9 @@ function documentInkBackup(doc: StoredDocument, raw: string): { markdown: string
 
 async function handleSave(): Promise<void> {
   if (!commitDrawingText()) return;
-  const doc = documents.find((item) => item.id === activeDocId);
+  // 右侧分栏有焦点时保存右栏文档，否则保存主栏
+  const targetId = focusedDocId();
+  const doc = documents.find((item) => item.id === targetId);
   if (!doc) return;
   if (!getDesktopAPI() && isMwDocument(doc)) doDownloadFile(readDocumentMarkdown(doc), suggestedSaveName(documents, doc.id));
   else if (!getDesktopAPI()) downloadMarkdown();
@@ -3834,8 +5615,11 @@ async function saveDocumentAs(docId: string): Promise<boolean> {
     content,
     ...(format ? { format } : {}),
     ...(inkBackup ? { inkBackup } : {}),
+    ...(format === "mw" && desktopStorageConfig?.defaultMwDir
+      ? { defaultMwDir: desktopStorageConfig.defaultMwDir }
+      : {}),
     suggestedName: suggestedSaveName(documents, docId),
-    sourceDocumentPath: doc.filePath,
+    sourceDocumentPath: doc.filePath ?? doc.assetSourcePath,
     ...(!doc.filePath && isNewDocumentTitle(doc.title) ? {
       uniqueSuggestedName: true,
       defaultDirectory: workspaceRoot ?? undefined,
@@ -3851,7 +5635,7 @@ async function saveDocumentAs(docId: string): Promise<boolean> {
 }
 
 async function handleSaveAs(): Promise<void> {
-  if (getDesktopAPI()) await saveDocumentAs(activeDocId);
+  if (getDesktopAPI()) await saveDocumentAs(focusedDocId());
   else await handleSave();
 }
 
@@ -4336,12 +6120,14 @@ function applyVisualSettings(
   const isNight = effectiveTheme === "night";
 
   document.body.classList.toggle("theme-night", isNight);
+  applyBuiltInTheme(effectiveEditorTheme(settings.editorTheme, isNight));
+  btnToggleTheme.setAttribute("aria-pressed", String(isNight));
+  btnToggleTheme.title = isNight ? "切换到日间模式" : "切换到夜间模式";
+  getDesktopAPI()?.titleBar?.setDark(isNight);
 
   if (wasNight !== isNight) {
     window.dispatchEvent(new CustomEvent("theme-change"));
   }
-
-  applyBuiltInTheme(settings.editorTheme);
 }
 
 function applySettings(settings: MarkWeaveSettings) {
@@ -4390,7 +6176,7 @@ function openSettingsModal(initialTab = "charts", aiPart = "llm") {
   modalOverlay.innerHTML = `
     <div class="ty-modal-card ty-settings-dialog" role="dialog" aria-modal="true" aria-labelledby="settings-dialog-title">
       <div class="ty-modal-header ty-settings-header">
-        <div class="ty-modal-title">
+        <div class="ty-modal-title" id="settings-dialog-title">
           <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
             <circle cx="12" cy="12" r="3"></circle>
             <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
@@ -4401,12 +6187,12 @@ function openSettingsModal(initialTab = "charts", aiPart = "llm") {
       </div>
 
       <div class="ty-settings-nav" id="settings-tabs-nav" role="tablist" aria-label="设置分类">
-        <button class="ty-settings-tab-btn active" data-tab="charts">图表设置</button>
-        <button class="ty-settings-tab-btn" data-tab="editor">字体排版</button>
-        <button class="ty-settings-tab-btn" data-tab="appearance">外观主题</button>
-        <button class="ty-settings-tab-btn" data-tab="storage">存储与导出</button>
-        <button class="ty-settings-tab-btn" data-tab="ai">AI 设置</button>
-        <button class="ty-settings-tab-btn" data-tab="about">关于系统</button>
+        <button class="ty-settings-tab-btn active" data-tab="charts">${workspaceIcon("Workflow").outerHTML}图表设置</button>
+        <button class="ty-settings-tab-btn" data-tab="editor">${workspaceIcon("Type").outerHTML}字体排版</button>
+        <button class="ty-settings-tab-btn" data-tab="appearance">${workspaceIcon("Palette").outerHTML}外观主题</button>
+        <button class="ty-settings-tab-btn" data-tab="storage">${workspaceIcon("HardDrive").outerHTML}存储与导出</button>
+        <button class="ty-settings-tab-btn" data-tab="ai">${workspaceIcon("Sparkles").outerHTML}AI 设置</button>
+        <button class="ty-settings-tab-btn" data-tab="about">${workspaceIcon("Info").outerHTML}关于系统</button>
       </div>
 
       <div class="ty-modal-body ty-settings-body">
@@ -4713,6 +6499,17 @@ function openSettingsModal(initialTab = "charts", aiPart = "llm") {
 
           <div class="ty-settings-row">
             <div class="ty-settings-info">
+              <span class="ty-settings-label">手指绘图</span>
+              <span class="ty-settings-desc">开启后单指可在正文落墨；关闭时手指只用于滚动与选择（笔始终可写）</span>
+            </div>
+            <label class="ty-settings-toggle">
+              <input type="checkbox" id="setting-toggle-touchdraw" ${currentSettings.behavior.touchDraw ? "checked" : ""} aria-label="手指绘图" />
+              <span class="ty-toggle-slider"></span>
+            </label>
+          </div>
+
+          <div class="ty-settings-row">
+            <div class="ty-settings-info">
               <span class="ty-settings-label">恢复上次会话</span>
               <span class="ty-settings-desc">启动时打开上次的文档与光标位置</span>
             </div>
@@ -4781,7 +6578,7 @@ function openSettingsModal(initialTab = "charts", aiPart = "llm") {
           <div class="ty-settings-row">
             <div class="ty-settings-info">
               <span class="ty-settings-label">排版主题</span>
-              <span class="ty-settings-desc">选择正文字体与内置排版风格</span>
+              <span class="ty-settings-desc">排版主题与界面明暗不匹配时暂用经典排版，切回后自动恢复。</span>
             </div>
             <select class="ty-settings-select" id="setting-select-editor-theme" aria-label="排版主题">
               ${getAllThemes()
@@ -4846,28 +6643,49 @@ function openSettingsModal(initialTab = "charts", aiPart = "llm") {
               min="1" max="120" step="1" value="${currentSettings.autoSave.intervalMinutes}" aria-label="自动保存间隔" />
           </div>
 
+          <div class="ty-settings-section-title" style="margin-top: 18px;">绘图与绑定备份位置</div>
+          <div class="ty-settings-row">
+            <div class="ty-settings-info">
+              <span class="ty-settings-label">默认 .mw 文件存储位置</span>
+              <span class="ty-settings-desc">新建或另存为独立 .mw 绘图文档时的默认目录，避免散落在 .md 文档同级目录中被误删；留空使用应用默认目录</span>
+            </div>
+            <div class="ty-settings-inline ty-settings-storage-inline">
+              <input class="ty-settings-input ty-settings-input-wide" type="text" id="setting-input-default-mw-dir"
+                placeholder="${escapeHtml(desktopStorageConfig?.defaults.defaultMwDir ?? "应用数据目录/mw-documents")}"
+                value="${escapeHtml(desktopStorageConfig?.customDefaultMwDir ?? "")}"
+                aria-label="默认 .mw 文件存储位置" />
+              <button type="button" class="ty-settings-action" id="setting-btn-default-mw-dir" ${getDesktopAPI()?.chooseDirectory ? "" : "disabled"}>选择…</button>
+              <button type="button" class="ty-settings-action" id="setting-btn-open-mw-dir" ${getDesktopAPI()?.openStorageDirectory ? "" : "disabled"} title="在资源管理器中打开目录">打开</button>
+              <button type="button" class="ty-settings-action" id="setting-btn-reset-mw-dir" title="恢复应用默认存储目录">默认</button>
+            </div>
+          </div>
+
+          <div class="ty-settings-row">
+            <div class="ty-settings-info">
+              <span class="ty-settings-label">墨迹与历史备份绑定目录</span>
+              <span class="ty-settings-desc">统一存放各 .md 文档的墨迹伴生文件与历史恢复快照（按文档路径哈希独立建夹并写入 binding.json，不再在 .md 同级生成 .markweave-history）；旧版遗留数据仍自动兼容读取</span>
+            </div>
+            <div class="ty-settings-inline ty-settings-storage-inline">
+              <input class="ty-settings-input ty-settings-input-wide" type="text" id="setting-input-history-dir"
+                placeholder="${escapeHtml(desktopStorageConfig?.defaults.backupDir ?? "应用数据目录/document-backups")}"
+                value="${escapeHtml(desktopStorageConfig?.customBackupDir || currentSettings.autoSave.historyDir)}"
+                aria-label="墨迹与历史备份绑定目录" />
+              <button type="button" class="ty-settings-action" id="setting-btn-history-dir" ${getDesktopAPI()?.chooseDirectory ? "" : "disabled"}>选择…</button>
+              <button type="button" class="ty-settings-action" id="setting-btn-open-history-dir" ${getDesktopAPI()?.openStorageDirectory ? "" : "disabled"} title="在资源管理器中打开目录">打开</button>
+              <button type="button" class="ty-settings-action" id="setting-btn-reset-history-dir" title="恢复应用默认存储目录">默认</button>
+            </div>
+          </div>
+
           <div class="ty-settings-section-title" style="margin-top: 18px;">保存与恢复</div>
           <div class="ty-settings-row">
             <div class="ty-settings-info">
               <span class="ty-settings-label">保留草稿与历史版本</span>
-              <span class="ty-settings-desc">随时把当前编辑内容镜像到磁盘，崩溃或误操作后可恢复；与自动保存开关无关，默认开启</span>
+              <span class="ty-settings-desc">随时把当前编辑内容镜像到绑定备份目录，崩溃或误操作后可恢复；与自动保存开关无关，默认开启</span>
             </div>
             <label class="ty-settings-toggle">
               <input type="checkbox" id="setting-toggle-history" ${currentSettings.autoSave.historyEnabled ? "checked" : ""} aria-label="保留草稿与历史版本" />
               <span class="ty-toggle-slider"></span>
             </label>
-          </div>
-
-          <div class="ty-settings-row">
-            <div class="ty-settings-info">
-              <span class="ty-settings-label">快照存放目录</span>
-              <span class="ty-settings-desc">留空则存到文档同级的 .markweave-history 目录</span>
-            </div>
-            <div class="ty-settings-inline">
-              <input class="ty-settings-input ty-settings-input-wide" type="text" id="setting-input-history-dir"
-                placeholder="默认：文档同级 .markweave-history" value="${currentSettings.autoSave.historyDir}" aria-label="快照存放目录" />
-              <button class="ty-settings-action" id="setting-btn-history-dir">选择…</button>
-            </div>
           </div>
 
           <div class="ty-settings-row">
@@ -5131,6 +6949,7 @@ function openSettingsModal(initialTab = "charts", aiPart = "llm") {
     tabBtns.forEach((button) => {
       const active = button.dataset.tab === target;
       button.classList.toggle("active", active);
+      button.tabIndex = active ? 0 : -1;
       button.setAttribute("aria-selected", String(active));
     });
     tabPanels.forEach((panel) => panel.classList.toggle("active", panel.id === `tab-panel-${target}`));
@@ -5138,7 +6957,29 @@ function openSettingsModal(initialTab = "charts", aiPart = "llm") {
       modalOverlay.querySelector("#setting-llm")!.textContent = "无法加载模型设置。";
     });
   }
-  tabBtns.forEach((button) => button.addEventListener("click", () => switchTab(button.dataset.tab!)));
+  tabBtns.forEach((button, index) => {
+    const name = button.dataset.tab!;
+    button.id = "settings-tab-" + name;
+    button.setAttribute("role", "tab");
+    button.setAttribute("aria-controls", "tab-panel-" + name);
+    const panel = modalOverlay.querySelector<HTMLElement>("#tab-panel-" + name)!;
+    panel.setAttribute("role", "tabpanel");
+    panel.setAttribute("aria-labelledby", button.id);
+    button.addEventListener("click", () => switchTab(name));
+    button.addEventListener("keydown", (event) => {
+      let next: number;
+      switch (event.key) {
+        case "ArrowDown": case "ArrowRight": next = (index + 1) % tabBtns.length; break;
+        case "ArrowUp": case "ArrowLeft": next = (index + tabBtns.length - 1) % tabBtns.length; break;
+        case "Home": next = 0; break;
+        case "End": next = tabBtns.length - 1; break;
+        default: return;
+      }
+      event.preventDefault();
+      switchTab(tabBtns[next].dataset.tab!);
+      tabBtns[next].focus();
+    });
+  });
   switchTab(initialTab);
   if (initialTab === "ai") modalOverlay.querySelectorAll<HTMLDetailsElement>("[data-ai-part]")
     .forEach((section) => { section.open = section.dataset.aiPart === aiPart; });
@@ -5455,13 +7296,56 @@ function openSettingsModal(initialTab = "charts", aiPart = "llm") {
     if (sub) sub.style.display = value === "subfolder-of-note" ? "flex" : "none";
   });
 
-  // 选择历史副本目录
+  // 默认 .mw 绘图文档存储目录
+  modalOverlay.querySelector("#setting-btn-default-mw-dir")?.addEventListener("click", async () => {
+    const api = getDesktopAPI();
+    if (!api?.chooseDirectory) return;
+    const dir = await api.chooseDirectory();
+    const input = modalOverlay.querySelector<HTMLInputElement>("#setting-input-default-mw-dir");
+    if (dir && input) {
+      input.value = dir;
+      markSettingsDirty();
+    }
+  });
+  modalOverlay.querySelector("#setting-btn-open-mw-dir")?.addEventListener("click", async () => {
+    const api = getDesktopAPI();
+    if (!api?.openStorageDirectory) return;
+    const input = modalOverlay.querySelector<HTMLInputElement>("#setting-input-default-mw-dir");
+    const target = input?.value.trim() || desktopStorageConfig?.defaultMwDir || "";
+    if (target) await api.openStorageDirectory(target);
+  });
+  modalOverlay.querySelector("#setting-btn-reset-mw-dir")?.addEventListener("click", () => {
+    const input = modalOverlay.querySelector<HTMLInputElement>("#setting-input-default-mw-dir");
+    if (input) {
+      input.value = "";
+      markSettingsDirty();
+    }
+  });
+
+  // 选择、打开、重置墨迹与历史绑定备份目录
   modalOverlay.querySelector("#setting-btn-history-dir")?.addEventListener("click", async () => {
     const api = getDesktopAPI();
     if (!api?.chooseDirectory) return;
     const dir = await api.chooseDirectory();
     const input = modalOverlay.querySelector<HTMLInputElement>("#setting-input-history-dir");
-    if (dir && input) input.value = dir;
+    if (dir && input) {
+      input.value = dir;
+      markSettingsDirty();
+    }
+  });
+  modalOverlay.querySelector("#setting-btn-open-history-dir")?.addEventListener("click", async () => {
+    const api = getDesktopAPI();
+    if (!api?.openStorageDirectory) return;
+    const input = modalOverlay.querySelector<HTMLInputElement>("#setting-input-history-dir");
+    const target = input?.value.trim() || desktopStorageConfig?.backupDir || "";
+    if (target) await api.openStorageDirectory(target);
+  });
+  modalOverlay.querySelector("#setting-btn-reset-history-dir")?.addEventListener("click", () => {
+    const input = modalOverlay.querySelector<HTMLInputElement>("#setting-input-history-dir");
+    if (input) {
+      input.value = "";
+      markSettingsDirty();
+    }
   });
 
   // 关于页：填入真实版本号，并接上更新通道
@@ -5506,14 +7390,13 @@ function openSettingsModal(initialTab = "charts", aiPart = "llm") {
     });
   })();
 
-  // 选中 Night 等暗色排版主题时，联动提示并建议/同步切换夜间界面外观，避免明暗割裂
+  // 选择固定配色的排版时同步显式模式，保留“跟随系统”。
   modalOverlay.querySelector("#setting-select-editor-theme")?.addEventListener("change", (e) => {
     const themeId = (e.target as HTMLSelectElement).value;
     const picked = getTheme(themeId);
     const uiThemeSelect = modalOverlay.querySelector<HTMLSelectElement>("#setting-select-theme");
-    if (picked.dark && uiThemeSelect && uiThemeSelect.value === "light") {
-      uiThemeSelect.value = "night";
-      toast(`${picked.label} 为暗色排版主题，已同步切换夜间界面外观`, "info");
+    if (picked.id !== "default" && uiThemeSelect && uiThemeSelect.value !== "system") {
+      uiThemeSelect.value = picked.dark ? "night" : "light";
     }
   });
 
@@ -5628,6 +7511,7 @@ function openSettingsModal(initialTab = "charts", aiPart = "llm") {
     // 「自动链接」只保留 Markdown 语法页里那一个开关，这里沿用旧值避免配置丢失
     const autoLink = currentSettings.behavior.autoLink;
     const codeWrap = (modalOverlay.querySelector("#setting-toggle-codewrap") as HTMLInputElement)?.checked ?? false;
+    const touchDraw = (modalOverlay.querySelector("#setting-toggle-touchdraw") as HTMLInputElement)?.checked ?? false;
     const restoreSession = (modalOverlay.querySelector("#setting-toggle-restore") as HTMLInputElement)?.checked ?? true;
     const softBreaksAsHardBreaks = (modalOverlay.querySelector("#setting-toggle-softbreak") as HTMLInputElement)?.checked ?? false;
     const syntaxAutoLink = (modalOverlay.querySelector("#setting-toggle-syntax-autolink") as HTMLInputElement)?.checked ?? true;
@@ -5641,9 +7525,24 @@ function openSettingsModal(initialTab = "charts", aiPart = "llm") {
     const mineruAsk = (modalOverlay.querySelector("#setting-toggle-mineru-ask") as HTMLInputElement)?.checked ?? false;
     const autoSaveMode = ((modalOverlay.querySelector("#setting-select-autosave-mode") as HTMLSelectElement)?.value as AutoSaveSettings["mode"]) || "off";
     const autoSaveInterval = parseInt((modalOverlay.querySelector("#setting-input-autosave-interval") as HTMLInputElement)?.value || "5", 10) || 5;
-    const historyDir = (modalOverlay.querySelector("#setting-input-history-dir") as HTMLInputElement)?.value || "";
+    const defaultMwDirInput = (modalOverlay.querySelector("#setting-input-default-mw-dir") as HTMLInputElement)?.value.trim() || "";
+    const historyDir = (modalOverlay.querySelector("#setting-input-history-dir") as HTMLInputElement)?.value.trim() || "";
     const historyMax = parseInt((modalOverlay.querySelector("#setting-input-history-max") as HTMLInputElement)?.value || "3", 10) || 3;
     const historyEnabled = (modalOverlay.querySelector("#setting-toggle-history") as HTMLInputElement)?.checked ?? true;
+
+    const desktopStorageApi = getDesktopAPI();
+    let effectiveBackupInput = historyDir;
+    if (desktopStorageApi?.setStorageConfig) {
+      try {
+        desktopStorageConfig = await desktopStorageApi.setStorageConfig({
+          customDefaultMwDir: defaultMwDirInput,
+          customBackupDir: historyDir,
+        });
+        effectiveBackupInput = desktopStorageConfig.customBackupDir;
+      } catch (err) {
+        console.warn("更新桌面存储目录配置失败", err);
+      }
+    }
 
     const newSettings: MarkWeaveSettings = {
       mermaidDefaultMode: selectedMode,
@@ -5673,7 +7572,7 @@ function openSettingsModal(initialTab = "charts", aiPart = "llm") {
       indentSize,
       lineEnding,
       finalNewline,
-      behavior: normalizeEditorBehavior({ spellcheck, autoLink, codeWrap, restoreSession }),
+      behavior: normalizeEditorBehavior({ spellcheck, autoLink, codeWrap, restoreSession, touchDraw }),
       markdownSyntax: { softBreaksAsHardBreaks, autoLink: syntaxAutoLink },
       mineru: {
         mode: mineruMode,
@@ -5690,7 +7589,7 @@ function openSettingsModal(initialTab = "charts", aiPart = "llm") {
       autoSave: normalizeAutoSaveSettings({
         mode: autoSaveMode,
         intervalMinutes: autoSaveInterval,
-        historyDir,
+        historyDir: effectiveBackupInput,
         maxHistory: historyMax,
         historyEnabled,
       }),
@@ -6126,6 +8025,110 @@ window.addEventListener("markweave:open-synthesis-studio", (e: Event) => {
   void openSynthesisStudioDialog(topic);
 });
 
+function currentEditTarget(): EditTarget | undefined {
+  const pane = isSourceMode ? "primary" : activePane;
+  const doc = paneDoc(pane);
+  if (!doc) return;
+  const path = doc.filePath ?? doc.id;
+  const active = () => paneDoc(pane)?.id === doc.id && (paneDoc(pane)?.filePath ?? doc.id) === path;
+  if (!isSourceMode) {
+    const target = paneEditorOf(pane);
+    return target.editTarget(() => active() && !isSourceMode && activePane === pane && paneEditorOf(pane) === target, path);
+  }
+  const markdown = sourceEditor.value;
+  const revision = sourceRevision;
+  const current = () => active() && isSourceMode && sourceRevision === revision && sourceEditor.value === markdown;
+  return { path, markdown, current,
+    selection: { start: sourceEditor.selectionStart, end: sourceEditor.selectionEnd },
+    apply: ({ start, before, after }) => {
+      if (!current() || !markdown.startsWith(before, start)) return false;
+      sourceEditor.focus();
+      sourceEditor.setSelectionRange(start, start + before.length);
+      // Chromium records this as one native undo step, unlike assigning textarea.value.
+      if (!document.execCommand("insertText", false, after)) return false;
+      sourceEditor.setSelectionRange(start, start + after.length);
+      sourceEditor.scrollTop = sourceTopForOffset(sourceEditor.value, start);
+      return true;
+    },
+  };
+}
+
+async function importAndTranslate() {
+  const api = getDesktopAPI();
+  if (!api?.saveTranslation) return;
+  if (translationStatus.busy) return toast("请先在状态栏完成或结束当前翻译。", "info");
+  const file = await api.openFile({ literature: true });
+  if (!file || translationStatus.busy) return;
+  let imported: DesktopFile | undefined;
+  if (isPdfFile(file.path)) {
+    const finish = translationStatus.parsing(extractFileName(file.path));
+    try { imported = await parsePdfWithMineru(file.path); } finally { finish(); }
+  } else if (isMarkdownFile(file.path)) {
+    const existing = findOpenDocumentByPath(documents, file.path);
+    if (existing) {
+      const pane = secondaryTabIds.includes(existing.id) ? "secondary" : "primary";
+      focusPane(pane);
+      switchDocument(existing.id);
+      if (paneDoc(pane)?.id === existing.id) assistant?.translate();
+      return;
+    }
+    if (await handleFileOpened(file)) imported = file;
+  }
+  if (!imported) return;
+  focusPane("primary");
+  const doc = paneDoc("primary");
+  if (!doc || doc.filePath !== imported.path) return;
+  paperSources.loaded(doc, imported.content, editor.getMarkdown());
+  assistant?.translate();
+}
+
+function literatureInput(pane: PaneId, withSelection: boolean): LiteratureInput | undefined {
+  const doc = paneDoc(pane);
+  if (!doc) return;
+  const api = getDesktopAPI();
+  const origin = { id: doc.id, title: doc.title, source: doc.filePath, assetPath: doc.assetSourcePath };
+  const selection = !withSelection ? undefined : isSourceMode && pane === "primary"
+    ? { text: sourceEditor.value.slice(sourceEditor.selectionStart, sourceEditor.selectionEnd), start: sourceEditor.selectionStart }
+    : paneEditorOf(pane).getMarkdownSelection();
+  const current = readDocumentMarkdown(doc);
+  const raw = paperSources.read(doc, current, !!selection?.text);
+  const markdown = splitDocumentInk(raw).markdown;
+  const original = browserOriginals.get(doc.id);
+  return {
+    id: origin.id, title: origin.title, markdown, selection,
+    sourcePath: origin.source,
+    onBackground: api?.saveTranslation && !translationStatus.busy ? plan => {
+      translationStatus.start(origin, plan, api.saveTranslation!, async path => {
+        const file = await api.readFile?.(path);
+        if (!file || !await handleFileOpened(file)) return false;
+        focusPane("primary");
+        noteView?.showNote(false);
+        return true;
+      });
+    } : undefined,
+    openModelSettings: () => openSettingsModal("ai", "llm"),
+    pdf: original?.file && /\.pdf$/i.test(original.name) ? { name: original.name, file: original.file } : undefined,
+    create: (name, content, kind) => {
+      const safe = name.replace(/[\\/:*?"<>|\r\n]/g, "-").slice(0, 100) || "文献";
+      const created = createDocument(uniqueTitle(documents, safe + ".md"), content);
+      created.savedContent = "";
+      created.dirty = true;
+      if (kind === "translation") created.assetSourcePath = origin.source ?? origin.assetPath;
+      documents.push(created);
+      switchDocument(created.id);
+      return created.id;
+    },
+  };
+}
+
+async function openLiteratureTools(tab: "translate" | "clip" | "pdf" | "service" | "bilingual" | "batch" = "translate", pane: PaneId = isSourceMode ? "primary" : activePane, onClose?: () => void) {
+  if ((tab === "translate" || tab === "batch") && translationStatus.busy) return toast("请先在状态栏完成或结束当前翻译。", "info");
+  const input = literatureInput(pane, true);
+  if (!input) return;
+  const { openLiterature } = await import("./translation/dialog");
+  openLiterature({ ...input, tab, onClose });
+}
+
 /** 打开全局命令面板 (Ctrl+Shift+P) */
 function openGlobalCommandPalette(): void {
   if (isCommandPaletteOpen()) {
@@ -6244,6 +8247,29 @@ function openGlobalCommandPalette(): void {
       run: () => btnTypewriterMode.click(),
     },
     {
+      id: "view-split",
+      category: "视图与模式",
+      title: "在右侧分栏打开另一篇文档（左右对照）",
+      keywords: ["split", "pane", "split view", "分栏", "并排", "对照", "左右"],
+      shortcut: "Ctrl+Shift+\\",
+      run: () => splitFromCommand(),
+    },
+    {
+      id: "view-toggle-split",
+      category: "视图与模式",
+      title: "切换左右分栏（关闭分栏或将文档移回左侧）",
+      keywords: ["split", "toggle", "关闭分栏", "分栏"],
+      run: () => toggleSplitFromCommand(),
+    },
+    {
+      id: "view-focus-pane",
+      category: "视图与模式",
+      title: "在左右分栏间切换焦点",
+      keywords: ["pane", "focus", "焦点", "分栏"],
+      shortcut: "Ctrl+Shift+Right",
+      run: () => focusOtherPane(),
+    },
+    {
       id: "view-slides",
       category: "视图与模式",
       title: "开启全屏演示文稿模式",
@@ -6307,6 +8333,23 @@ function openGlobalCommandPalette(): void {
       run: () => void handleInsertUml(),
     },
     {
+      id: "insert-mw-canvas",
+      category: "插入与图表",
+      title: "插入自由画布（绘图块）",
+      keywords: ["draw", "canvas", "free", "绘图", "画布", "手绘", "白板"],
+      run: () => { focusedEditor()?.executeInsertAction("mw_canvas"); },
+    },
+    {
+      id: "drawing-ink-toggle",
+      category: "插入与图表",
+      title: "切换正文手绘批注模式",
+      keywords: ["ink", "draw", "annotation", "批注", "手绘", "墨迹", "标注"],
+      run: () => {
+        const toggleBtn = document.getElementById("btn-document-ink") as HTMLButtonElement | null;
+        toggleBtn?.click();
+      },
+    },
+    {
       id: "ai-toggle",
       category: "AI 与知识库",
       title: "切换 AI 助手与知识图谱侧栏",
@@ -6320,6 +8363,48 @@ function openGlobalCommandPalette(): void {
       title: "AI 自然语言生成 Mermaid / UML 图表…",
       keywords: ["ai", "diagram", "mermaid", "uml", "生成图表"],
       run: () => void openAiDiagramDialog({}),
+    },
+    {
+      id: "translation-sidebar",
+      category: "AI 与知识库",
+      title: "AI 边栏 · 文献翻译与译文校对",
+      keywords: ["translate", "文献", "全文翻译", "校对"],
+      run: () => assistant?.translate(),
+    },
+    {
+      id: "import-translate",
+      category: "导入与导出",
+      title: "导入文献并翻译…",
+      keywords: ["import", "translate", "论文", "PDF", "全文翻译"],
+      run: () => void importAndTranslate(),
+    },
+    {
+      id: "literature-tools",
+      category: "AI 与知识库",
+      title: "文献翻译与术语校对…",
+      keywords: ["translate", "translation", "术语", "文献", "翻译", "英译中", "服务连接"],
+      run: () => void openLiteratureTools(),
+    },
+    {
+      id: "literature-bilingual",
+      category: "导入与导出",
+      title: "双语 PDF 阅读与导出…",
+      keywords: ["bilingual", "pdf", "双语", "对照", "译文", "阅读", "论文"],
+      run: () => void openLiteratureTools("bilingual"),
+    },
+    {
+      id: "literature-clip",
+      category: "导入与导出",
+      title: "网页剪藏为新笔记…",
+      keywords: ["clip", "网页", "导入", "网址"],
+      run: () => void openLiteratureTools("clip"),
+    },
+    {
+      id: "literature-pdf",
+      category: "导入与导出",
+      title: "使用后端解析 PDF 文献…",
+      keywords: ["pdf", "mineru", "文献", "后端"],
+      run: () => void openLiteratureTools("pdf"),
     },
     {
       id: "ai-synthesis",
@@ -6421,7 +8506,7 @@ function openGlobalCommandPalette(): void {
 
   openCommandPalette({
     items,
-    onCancel: () => {
+    onPreviewEnd: () => {
       applyVisualSettings(snapshot);
     },
   });
@@ -6460,6 +8545,16 @@ function openShortcutOverviewDialog(): void {
         ["设置一到六级标题", "Ctrl+1 ~ 6"],
         ["偏好设置", "Ctrl+,"],
         ["快捷键总览", "F1"],
+      ],
+    },
+    {
+      title: "正文手绘批注与自由画布",
+      items: [
+        ["切换正文手绘批注", "顶部笔形图标 / 命令面板"],
+        ["退出正文批注", "Esc"],
+        ["笔迹撤销 / 重做（批注或画布）", "Ctrl+Z / Ctrl+Shift+Z"],
+        ["临时手形平移（自由画布）", "按住 Space 或鼠标中键拖动"],
+        ["缩放自由画布", "Ctrl+滚轮 或点击工具栏缩放按钮"],
       ],
     },
   ];
@@ -6509,7 +8604,7 @@ saveStatusEl?.addEventListener("click", () => {
 });
 
 btnSaveFile?.addEventListener("click", () => {
-  const doc = documents.find((d) => d.id === activeDocId);
+  const doc = documents.find((d) => d.id === focusedDocId());
   if (doc?.filePath) {
     void runManualSave();
   } else {
@@ -6520,7 +8615,7 @@ btnSaveFile?.addEventListener("click", () => {
 /** 手动保存：写盘 + 历史副本 + 状态反馈 */
 async function runManualSave(): Promise<void> {
   if (!commitDrawingText()) return;
-  const doc = documents.find((d) => d.id === activeDocId);
+  const doc = documents.find((d) => d.id === focusedDocId());
   if (!doc) return;
 
   if (!doc.filePath) {
@@ -6570,8 +8665,9 @@ if (window.matchMedia) {
 // 点击正文左右两侧空白：编辑器失焦，当前块回到解析后的排版形态（与 Typora 一致）
 document.addEventListener("mousedown", (e: MouseEvent) => {
   if (isSourceMode) return;
-  const target = e.target as HTMLElement | null;
-  if (!target) return;
+  // e.target 可能是 document 或文本节点（无 closest），必须按 Element 判定
+  if (!(e.target instanceof Element)) return;
+  const target = e.target;
 
   const scroller = target.closest(".ty-editor-scroller");
   const inProseMirror = target.closest(".ProseMirror");
@@ -6588,8 +8684,8 @@ document.addEventListener("click", (e: MouseEvent) => {
   const current = documents.find((d) => d.id === activeDocId);
   if (!current || current.content.trim() !== "") return;
 
-  const target = e.target as HTMLElement | null;
-  if (!target) return;
+  if (!(e.target instanceof Element)) return;
+  const target = e.target;
 
   const interactiveSelector =
     'button, input, textarea, select, a, [role="button"], [contenteditable="true"], .ty-file-item, .ty-outline-item, .ty-sidebar-tab, .ty-icon-btn, .ty-settings-tab-btn, .ty-modal-overlay, .md-fences-toolbar, .md-table-toolbar, .md-diagram-toolbar-wrap';
@@ -6687,6 +8783,7 @@ async function applyDiskSave(docId: string, path: string, saved: string, title?:
   delete doc.temporary;
   doc.content = standalone && hadCompanion ? readDocumentMarkdown(doc) : current;
   doc.savedContent = current === saved ? doc.content : saved;
+  paperSources.forget(docId);
   doc.dirty = isContentDirty(doc);
   doc.updatedAt = Date.now();
   if (title) doc.title = title;
@@ -6716,9 +8813,17 @@ function resetSessionBaseline(docId: string): void {
   }
 }
 
-/** 快照目录与单份快照的路径 */
+/** 当前有效的集中式备份根目录（优先用户自定义，其次桌面默认 document-backups） */
+function effectiveBackupRootDir(): string {
+  return autoSaveSettings.historyDir.trim() || desktopStorageConfig?.backupDir || "";
+}
+
+/** 快照目录与单份快照的路径（按特定 .md 文件路径哈希隔离绑定） */
 function snapshotPaths(doc: { filePath: string }) {
-  const dir = resolveHistoryDir(doc.filePath, autoSaveSettings);
+  const root = effectiveBackupRootDir();
+  const dir = root
+    ? resolveBoundBackupDir(doc.filePath, root)
+    : resolveHistoryDir(doc.filePath, autoSaveSettings);
   const pathFor = (slot: number): string => {
     const name = snapshotFileName(doc.filePath, slot).replace(/\\/g, "/").split("/").pop()!;
     return joinPath(dir, name);
@@ -6750,7 +8855,7 @@ async function mirrorDraft(docId: string): Promise<void> {
   const { dir, pathFor } = snapshotPaths({ filePath });
 
   try {
-    await api.writeHistory({ path: pathFor(1), content: prepareContentForDisk(raw) });
+    await api.writeHistory({ path: pathFor(1), content: prepareContentForDisk(raw), sourcePath: filePath });
     draftMirrorAt.set(docId, Date.now());
 
     // 顺手清掉旧方案留下的时间戳副本
@@ -6810,7 +8915,7 @@ async function archiveSnapshot(docId: string): Promise<void> {
       if (!from) continue;
       const src = await api.readFile?.(joinPath(dir, from.name));
       if (!src) continue;
-      await api.writeHistory({ path: pathFor(move.to), content: src.content });
+      await api.writeHistory({ path: pathFor(move.to), content: src.content, sourcePath: filePath });
     }
 
     // 磁盘上被覆盖前的旧内容 → 历史槽位 2
@@ -6819,7 +8924,7 @@ async function archiveSnapshot(docId: string): Promise<void> {
     for (const write of plan.writes) {
       if (write.source === "previous") {
         if (!previous) continue; // 文件还没落过盘，没有历史可存
-        await api.writeHistory({ path: pathFor(write.slot), content: previous.content });
+        await api.writeHistory({ path: pathFor(write.slot), content: previous.content, sourcePath: filePath });
       }
       // 镜像（slot 1）交给 mirrorDraft，这里不重复写
     }
@@ -6866,30 +8971,40 @@ function slotLabel(slot: number): string {
   return `历史版本 ${slot - 1}`;
 }
 
-/** 列出当前文档所有可恢复的快照 */
+/** 列出当前文档所有可恢复的快照（优先 bound 绑定目录，兼容回退旧同级 .markweave-history） */
 async function listSnapshotEntries(docId: string): Promise<SnapshotEntry[]> {
   const api = getDesktopAPI();
   const doc = documents.find((d) => d.id === docId);
   if (!api?.listHistory || !api.readFile || !doc?.filePath) return [];
 
-  const dir = resolveHistoryDir(doc.filePath, autoSaveSettings);
-  const files = await api.listHistory(dir);
-  const snapshots = listSnapshots(files, doc.filePath);
+  const primaryDir = snapshotPaths({ filePath: doc.filePath }).dir;
+  const legacyDir = resolveHistoryDir(doc.filePath, { ...autoSaveSettings, historyDir: "" });
+  const candidateDirs =
+    primaryDir.replace(/\\/g, "/").toLowerCase() === legacyDir.replace(/\\/g, "/").toLowerCase()
+      ? [primaryDir]
+      : [primaryDir, legacyDir];
 
-  const entries: SnapshotEntry[] = [];
-  for (const snap of snapshots) {
-    const full = joinPath(dir, snap.name);
-    const file = await api.readFile(full);
-    if (!file) continue;
-    entries.push({
-      slot: snap.slot,
-      name: snap.name,
-      path: full,
-      content: file.content,
-      chars: file.content.length,
-    });
+  for (const dir of candidateDirs) {
+    const files = await api.listHistory(dir);
+    const snapshots = listSnapshots(files, doc.filePath);
+    if (snapshots.length === 0) continue;
+
+    const entries: SnapshotEntry[] = [];
+    for (const snap of snapshots) {
+      const full = joinPath(dir, snap.name);
+      const file = await api.readFile(full);
+      if (!file) continue;
+      entries.push({
+        slot: snap.slot,
+        name: snap.name,
+        path: full,
+        content: file.content,
+        chars: file.content.length,
+      });
+    }
+    if (entries.length > 0) return entries;
   }
-  return entries;
+  return [];
 }
 
 /**
@@ -6924,7 +9039,7 @@ async function openRestoreDialog(): Promise<void> {
   if (entries.length === 0) {
     await alertDialog(
       "还没有生成快照。\n\n快照会在你编辑文档时自动创建，" +
-        "保存在文档同级的 .markweave-history 目录里。",
+        "保存在「墨迹与历史备份绑定目录」中与当前文档绑定的专属子目录下。",
       "没有可恢复的版本"
     );
     return;
@@ -7073,6 +9188,19 @@ async function showCurrentFileInSidebar(): Promise<void> {
       }
     }
     activeFilePath = doc.filePath;
+    // 若该文件位于折叠子目录内，先展开其祖先目录确保可见
+    const wsMatch = workspaceFiles.find((f) => f.path === doc.filePath);
+    const expandKeys = ["sec:workspace"];
+    if (wsMatch?.relativePath) {
+      const segs = wsMatch.relativePath.replace(/\\/g, "/").split("/").filter(Boolean);
+      let acc = "";
+      for (let i = 0; i < segs.length - 1; i++) {
+        acc = acc ? `${acc}/${segs[i]}` : segs[i];
+        expandKeys.push(`ws:${acc}`);
+      }
+    }
+    docOrganizerState = setAllOrganizerKeysCollapsed(docOrganizerState, expandKeys, false);
+    saveDocOrganizerState();
     renderFileList();
 
     // 滚动到对应行
@@ -7153,10 +9281,12 @@ async function deleteCurrentFile(): Promise<void> {
   if (documents.length > 1) {
     documents = documents.filter((d) => d.id !== doc.id);
     tabState = closeTab(tabState, doc.id);
+    syncSplitAfterDocRemoval();
     const next = documents[0];
     activeDocId = next.id;
     syncTitle(next.title);
     editor.setMarkdown(next.content, { resetHistory: true, resetScroll: true });
+    if (!next.dirty) recordEditorBaseline(next, editor.getMarkdown());
     renderTabs();
   } else {
     doc.dirty = false;
@@ -7275,6 +9405,15 @@ function buildFileMenuItems(): MenuItem[] {
     { label: "恢复历史版本…", onClick: () => void openRestoreDialog(), disabled: !hasPath },
     { kind: "separator" },
     {
+      label: "导入文献并翻译…",
+      onClick: () => void importAndTranslate(),
+      disabled: !isDesktopApp,
+    },
+    {
+      label: "文献翻译与译文校对",
+      onClick: () => assistant?.translate(),
+    },
+    {
       label: "导入 PDF 并解析…",
       onClick: () => void importPdfFromMenu(),
       disabled: !isDesktopApp,
@@ -7365,7 +9504,7 @@ function buildInsertMenuItems(): MenuItem[] {
 
 function executeToolbarInsertAction(action: InsertActionId): void {
   showNoteEditor();
-  editor.executeInsertAction(action);
+  focusedEditor().executeInsertAction(action);
 }
 
 /** 绑定文件菜单与插入菜单按钮 */
@@ -7374,19 +9513,27 @@ if (btnInsertMenu) btnInsertMenu.addEventListener("click", () => openMenu(btnIns
 
 btnOpenSettingsQuick?.addEventListener("click", () => openSettingsModal());
 
-/** 自动保存入口：按设置决定是否真正落盘 */
+/**
+ * 自动保存入口：按设置决定是否真正落盘。
+ *
+ * 关键：**不能只看 activeDocId**。右栏文档同样可能变脏，
+ * 而 activeDocId 只代表左栏（审查 P0：右栏随改随存漏写）。
+ * 因此按文档 ID 遍历所有「脏 + 有路径」的文档，逐份串行写盘。
+ */
 async function runAutoSave(reason: "change" | "interval" | "manual"): Promise<void> {
   if (tabClosePending || windowClosePending) return;
   if (reason === "change" && !shouldSaveOnChange(autoSaveSettings, true)) return;
 
-  const doc = documents.find((d) => d.id === activeDocId);
-  if (!doc?.dirty || !doc.filePath) return;
+  const pending = documents.filter((d) => d.dirty && d.filePath);
+  if (!pending.length) return;
 
   showSaveStatus(reason === "interval" ? "自动保存中…" : "保存中…", "saving");
-  // 自动保存直接覆盖原文件；只在本次会话第一次写入时留一份基线快照，
-  // 避免每 800ms 轮转一次把快照挤成"上一毫秒"这种没用的状态。
-  await writeHistoryCopy(doc.id);
-  const ok = await writeDocumentToDisk(doc.id);
+  let ok = true;
+  for (const doc of pending) {
+    // 每份文档独立串行：先留基线快照再写盘
+    await writeHistoryCopy(doc.id);
+    if (!await writeDocumentToDisk(doc.id)) ok = false;
+  }
   showSaveStatus(
     ok ? (reason === "interval" ? "已自动保存" : "已保存") : "保存失败",
     ok ? "saved" : "error"
@@ -7578,13 +9725,30 @@ async function refreshCustomThemes(): Promise<void> {
     );
     const settings = loadSettings();
     // 之前选中的自定义主题现在可以真正生效
-    applyBuiltInTheme(normalizeThemeId(settings.editorTheme));
+    applyBuiltInTheme(effectiveEditorTheme(settings.editorTheme, document.body.classList.contains("theme-night")));
   } catch (err) {
     console.warn("加载自定义主题失败", err);
   }
 }
 
 void refreshCustomThemes();
+
+async function refreshDesktopStorageConfig(): Promise<void> {
+  const api = getDesktopAPI();
+  if (!api?.getStorageConfig) return;
+  try {
+    let cfg = await api.getStorageConfig();
+    const legacyCustomHistoryDir = autoSaveSettings.historyDir.trim();
+    if (legacyCustomHistoryDir && !cfg.customBackupDir && api.setStorageConfig) {
+      cfg = await api.setStorageConfig({ customBackupDir: legacyCustomHistoryDir });
+    }
+    desktopStorageConfig = cfg;
+  } catch (err) {
+    console.warn("加载桌面存储目录配置失败", err);
+  }
+}
+
+void refreshDesktopStorageConfig();
 
 // 外部修改轮询（仅桌面版有 statFile 时生效）
 if (getDesktopAPI()?.statFile) {
@@ -7716,7 +9880,7 @@ async function exportHtml(templateId?: ExportTemplateId): Promise<void> {
 
   const htmlContent = await toStandaloneHtml(doc, {
     title,
-    themeId: settings.editorTheme,
+    themeId: effectiveEditorTheme(settings.editorTheme, document.body.classList.contains("theme-night")),
     templateId,
     dark: document.body.classList.contains("theme-night"),
     mermaidSvgs,
@@ -8044,7 +10208,7 @@ if (desktopAPI) {
       case "redo":
         runNativeEditHistory(action, isSourceMode || noteView?.isShowingOriginal()
           ? undefined
-          : (redo) => editor.applyHistory(redo));
+          : (redo) => runHistoryWithInkFeedback(redo));
         break;
       case "new-file":
         handleNewFile();
@@ -8081,6 +10245,15 @@ if (desktopAPI) {
         break;
       case "pdf-proofing":
         openPdfProofingForCurrentDoc();
+        break;
+      case "translation-sidebar":
+        assistant?.translate();
+        break;
+      case "import-translate":
+        void importAndTranslate();
+        break;
+      case "literature-tools":
+        void openLiteratureTools();
         break;
       case "synthesis-studio":
         void openSynthesisStudioDialog();
@@ -8151,6 +10324,15 @@ if (desktopAPI) {
         break;
       case "toggle-theme":
         toggleTheme();
+        break;
+      case "split-right":
+        splitFromCommand();
+        break;
+      case "toggle-split":
+        toggleSplitFromCommand();
+        break;
+      case "focus-pane":
+        focusOtherPane();
         break;
     }
   });

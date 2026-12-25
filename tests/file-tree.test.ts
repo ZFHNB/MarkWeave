@@ -1,12 +1,27 @@
 import { describe, it, expect } from "vitest";
 import {
   addRecent,
+  assignDocToGroup,
   buildFileTree,
+  buildWorkspaceFolderTree,
   clearRecent,
+  collectAllCollapsibleKeys,
+  createDocFolderGroup,
+  createEmptyOrganizerState,
+  dissolveDocFolderGroup,
   fuzzyScore,
+  isOrganizerKeyCollapsed,
+  moveOrganizerItem,
   naturalCompare,
+  normalizeDocOrganizerState,
+  orderedDocIdsFromOrganizer,
   quickOpen,
+  renameDocFolderGroup,
+  reorderDocumentsByIds,
+  reorderSiblingKeys,
+  setAllOrganizerKeysCollapsed,
   sortFiles,
+  toggleOrganizerKeyCollapsed,
   type FlatFile,
   type RecentEntry,
 } from "../src/workspace/file-tree";
@@ -111,5 +126,92 @@ describe("recent files", () => {
 
   it("clears", () => {
     expect(clearRecent()).toEqual([]);
+  });
+});
+
+describe("workspace folder tree custom order & collapse keys", () => {
+  it("computes folder fileCount and honours per-folder custom sort order", () => {
+    const customOrder = {
+      "": ["notes", "docs"],
+      "notes": ["notes/chapter10.md", "notes/chapter1.md", "notes/chapter2.md"],
+    };
+    const tree = buildWorkspaceFolderTree(files, customOrder);
+    expect(tree.map((n) => n.name)).toEqual(["notes", "docs"]);
+    const notes = tree.find((n) => n.name === "notes")!;
+    expect(notes.fileCount).toBe(3);
+    expect(notes.children!.map((c) => c.name)).toEqual([
+      "chapter10.md",
+      "chapter1.md",
+      "chapter2.md",
+    ]);
+  });
+
+  it("reorders sibling keys accurately for before/after placements", () => {
+    expect(reorderSiblingKeys(["a", "b", "c"], "a", "c", "after")).toEqual(["b", "c", "a"]);
+    expect(reorderSiblingKeys(["a", "b", "c"], "c", "a", "before")).toEqual(["c", "a", "b"]);
+  });
+});
+
+describe("document organizer: drag reorder, directory groups, collapse all / expand all", () => {
+  const docIds = ["d1", "d2", "d3", "d4"];
+
+  it("creates, renames, populates, reorders and dissolves groups safely without losing docs", () => {
+    let org = normalizeDocOrganizerState(createEmptyOrganizerState(), docIds);
+    expect(org.rootOrder).toEqual(["doc:d1", "doc:d2", "doc:d3", "doc:d4"]);
+
+    const created = createDocFolderGroup(org, docIds, "设计资料", ["d2"], "g1");
+    org = created.state;
+    expect(org.groups).toEqual([{ id: "g1", name: "设计资料", docIds: ["d2"] }]);
+    expect(org.rootOrder).toEqual(["doc:d1", "group:g1", "doc:d3", "doc:d4"]);
+
+    // 拖拽 d4 进收纳目录 g1
+    org = moveOrganizerItem(org, docIds, "doc:d4", "group:g1", "inside");
+    expect(org.groups[0].docIds).toEqual(["d2", "d4"]);
+    expect(orderedDocIdsFromOrganizer(org, docIds)).toEqual(["d1", "d2", "d4", "d3"]);
+
+    // 分组内把 d4 拖到 d2 前面
+    org = moveOrganizerItem(org, docIds, "doc:d4", "doc:d2", "before");
+    expect(org.groups[0].docIds).toEqual(["d4", "d2"]);
+
+    // 把 d2 拖出分组放到 root d1 之前
+    org = moveOrganizerItem(org, docIds, "doc:d2", "doc:d1", "before");
+    expect(org.groups[0].docIds).toEqual(["d4"]);
+    expect(org.rootOrder).toEqual(["doc:d2", "doc:d1", "group:g1", "doc:d3"]);
+
+    // 重命名目录并解散目录（文档全部回归根层级）
+    org = renameDocFolderGroup(org, "g1", "核心归档");
+    expect(org.groups[0].name).toBe("核心归档");
+
+    org = dissolveDocFolderGroup(org, docIds, "g1");
+    expect(org.groups).toEqual([]);
+    expect(org.rootOrder).toEqual(["doc:d2", "doc:d1", "doc:d4", "doc:d3"]);
+
+    const objs = docIds.map((id) => ({ id }));
+    expect(reorderDocumentsByIds(objs, orderedDocIdsFromOrganizer(org, docIds)).map((o) => o.id)).toEqual([
+      "d2",
+      "d1",
+      "d4",
+      "d3",
+    ]);
+  });
+
+  it("supports assignDocToGroup and one-click collapse all / expand all", () => {
+    let org = normalizeDocOrganizerState(null, ["d1", "d2"]);
+    org = createDocFolderGroup(org, ["d1", "d2"], "目录A", [], "gA").state;
+    org = assignDocToGroup(org, ["d1", "d2"], "d1", "gA");
+    expect(org.groups[0].docIds).toEqual(["d1"]);
+
+    const wsTree = buildWorkspaceFolderTree(files);
+    const allKeys = collectAllCollapsibleKeys(wsTree, org, true, true);
+    expect(allKeys).toEqual(expect.arrayContaining(["sec:workspace", "ws:docs", "ws:notes", "sec:docs", "group:gA"]));
+
+    org = setAllOrganizerKeysCollapsed(org, allKeys, true);
+    expect(allKeys.every((k) => isOrganizerKeyCollapsed(org, k))).toBe(true);
+
+    org = toggleOrganizerKeyCollapsed(org, "group:gA");
+    expect(isOrganizerKeyCollapsed(org, "group:gA")).toBe(false);
+
+    org = setAllOrganizerKeysCollapsed(org, allKeys, false);
+    expect(allKeys.some((k) => isOrganizerKeyCollapsed(org, k))).toBe(false);
   });
 });

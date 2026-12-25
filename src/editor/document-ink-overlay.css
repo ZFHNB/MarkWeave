@@ -11,6 +11,56 @@
   cursor: crosshair;
 }
 
+/* 手形导航：悬停张手、拖动握手（审查 P0）。
+   拖动状态必须覆盖悬停状态，因此 is-panning 放在后面并提高特异性。 */
+.ty-editor-body-row > .mw-document-ink-overlay.is-drawing[data-tool="hand"] {
+  cursor: grab;
+}
+
+.ty-editor-body-row > .mw-document-ink-overlay.is-drawing.is-panning,
+.ty-editor-body-row > .mw-document-ink-overlay.is-drawing.is-panning[data-tool="hand"] {
+  cursor: grabbing;
+}
+
+/* 旋转角度读数：两段式胶囊（当前角度 / 补角），参照设计稿 */
+.mw-ink-angle-readout {
+  position: absolute;
+  z-index: 13;
+  display: inline-flex;
+  align-items: stretch;
+  height: 26px;
+  border-radius: 6px;
+  overflow: hidden;
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.28);
+  pointer-events: none;
+  font: 600 12px/26px system-ui, -apple-system, "Segoe UI", sans-serif;
+  font-variant-numeric: tabular-nums;
+  transform: translateX(-50%);
+  white-space: nowrap;
+}
+
+.mw-ink-angle-readout[hidden] {
+  display: none;
+}
+
+.mw-ink-angle-current {
+  padding: 0 12px;
+  color: #ffffff;
+  background: #4b5563;
+}
+
+.mw-ink-angle-complement {
+  padding: 0 12px;
+  color: #ffffff;
+  background: #111827;
+}
+
+/* 手形工具在无选中时让出指针：正文可拖动、可选文字 */
+.ty-editor-body-row > .mw-document-ink-overlay.is-drawing.is-passthrough {
+  pointer-events: none;
+  cursor: auto;
+}
+
 .ty-icon-btn.mw-document-ink-toggle {
   padding-inline: 5px;
 }
@@ -20,13 +70,71 @@
   background: color-mix(in srgb, var(--primary-color, #2563eb) 16%, transparent);
 }
 
+/* 「显示/隐藏笔迹」按钮：隐藏态用降低不透明度表示 */
+/* 底部状态栏的「笔迹」开关：带文字，比纯图标好找得多 */
+.ty-ink-visibility-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.ty-ink-visibility-toggle[aria-pressed="false"] {
+  opacity: 0.55;
+}
+
+.ty-ink-visibility-toggle .ty-view-toggle-icon {
+  display: inline-flex;
+  align-items: center;
+}
+
+/* 隐藏态：眼睛图标上加一道斜杠，形状与可见态明显区分 */
+.ty-ink-visibility-toggle[aria-pressed="false"] .ty-view-toggle-icon {
+  position: relative;
+}
+
+.ty-ink-visibility-toggle[aria-pressed="false"] .ty-view-toggle-icon::after {
+  content: "";
+  position: absolute;
+  left: -1px;
+  right: -1px;
+  top: 50%;
+  height: 1.5px;
+  background: currentColor;
+  transform: rotate(-45deg);
+}
+
+/* 笔迹被隐藏时，画布上不再显示（绘制中的笔画仍可见） */
+.mw-document-ink-overlay.is-ink-hidden {
+  opacity: 1;
+}
+
+/* 工具按钮拖动排序的视觉反馈 */
+.mw-ink-tools.is-reordering > button[data-ink-tool] {
+  cursor: grabbing;
+}
+
+.mw-ink-tools > button.is-dragging {
+  opacity: 0.4;
+}
+
+.mw-ink-tools > button.is-drop-before {
+  box-shadow: -2px 0 0 var(--primary-color, #2563eb);
+}
+
+.mw-ink-tools > button.is-drop-after {
+  box-shadow: 2px 0 0 var(--primary-color, #2563eb);
+}
+
 .mw-ink-tools {
   position: relative;
   display: flex;
   align-items: center;
   gap: 4px;
-  padding-inline-start: 8px;
-  border-inline-start: 1px solid var(--border-color, #e1e4e8);
+  padding: 2px 6px;
+  margin-inline-start: 6px;
+  background: color-mix(in srgb, var(--border-color, #e1e4e8) 26%, var(--bg-color, #fff));
+  border: 1px solid var(--border-color, #e1e4e8);
+  border-radius: 999px;
 }
 
 .mw-ink-tools[hidden],
@@ -35,22 +143,265 @@
 }
 
 .mw-ink-tools > button {
-  display: grid;
-  place-items: center;
-  width: 30px;
-  height: 28px;
-  padding: 0;
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  min-width: 28px;
+  height: 26px;
+  padding: 0 5px;
   color: var(--ink-tool-color);
   background: transparent;
   border: 1px solid transparent;
-  border-radius: 5px;
+  border-radius: 999px;
   cursor: pointer;
+  transition: background-color 120ms ease, border-color 120ms ease, transform 80ms ease;
+}
+
+.mw-ink-tools > button[data-tool-kind="pen"]::after,
+.mw-ink-tools > button[data-tool-kind="shape"]::after {
+  content: "";
+  position: absolute;
+  bottom: 2px;
+  right: 4px;
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--ink-tool-color);
+  box-shadow: 0 0 0 1px var(--bg-color, #fff);
 }
 
 .mw-ink-tools > button:hover,
 .mw-ink-tools > button[aria-pressed="true"] {
-  background: color-mix(in srgb, var(--ink-tool-color) 15%, transparent);
-  border-color: color-mix(in srgb, var(--ink-tool-color) 45%, transparent);
+  background: color-mix(in srgb, var(--ink-tool-color) 16%, transparent);
+  border-color: color-mix(in srgb, var(--ink-tool-color) 46%, transparent);
+}
+
+.mw-ink-tools > button.mw-ink-history-btn {
+  color: var(--meta-mark-color, #57606a);
+}
+
+.mw-ink-tools > button.mw-ink-history-btn:hover {
+  color: var(--text-color, #24292f);
+  background: color-mix(in srgb, var(--border-color, #d0d7de) 45%, transparent);
+  border-color: var(--border-color, #d0d7de);
+}
+
+.mw-ink-toolbar-divider {
+  width: 1px;
+  height: 14px;
+  margin-inline: 2px;
+  background: var(--border-color, #d0d7de);
+  flex-shrink: 0;
+}
+
+.mw-ink-tools > button.mw-ink-exit-btn {
+  width: auto;
+  padding: 0 9px;
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--primary-color, #2563eb);
+  background: color-mix(in srgb, var(--primary-color, #2563eb) 10%, var(--bg-color, #fff));
+  border-color: color-mix(in srgb, var(--primary-color, #2563eb) 32%, transparent);
+}
+
+.mw-ink-tools > button.mw-ink-exit-btn:hover {
+  background: color-mix(in srgb, var(--primary-color, #2563eb) 18%, var(--bg-color, #fff));
+  border-color: color-mix(in srgb, var(--primary-color, #2563eb) 55%, transparent);
+}
+
+/* 「+」新增工具：与普通工具区分开 */
+.mw-ink-tools > button.mw-ink-add-tool {
+  margin-inline-start: 1px;
+  color: var(--meta-mark-color, #777);
+  border: 1px dashed var(--border-color, #d0d7de);
+}
+
+.mw-ink-tools > button.mw-ink-add-tool:hover {
+  color: var(--primary-color, #2563eb);
+  background: color-mix(in srgb, var(--primary-color, #2563eb) 12%, transparent);
+  border-color: color-mix(in srgb, var(--primary-color, #2563eb) 45%, transparent);
+}
+
+/* 新增工具对话框 */
+.mw-ink-add-dialog {
+  display: grid;
+  gap: 8px;
+  font-size: 12.5px;
+}
+
+.mw-ink-add-row {
+  display: grid;
+  grid-template-columns: 72px 1fr auto;
+  align-items: center;
+  gap: 8px;
+}
+
+.mw-ink-add-row > span {
+  color: var(--meta-mark-color, #57606a);
+}
+
+.mw-ink-add-row input[type="text"],
+.mw-ink-add-row select {
+  color: inherit;
+  background: var(--bg-color, #fff);
+  border: 1px solid var(--border-color, #e1e4e8);
+  border-radius: 4px;
+  padding: 4px 6px;
+  font: inherit;
+}
+
+.mw-ink-add-row input[type="color"] {
+  justify-self: start;
+  width: 42px;
+  height: 26px;
+  padding: 0;
+  border: 1px solid var(--border-color, #e1e4e8);
+  border-radius: 4px;
+  background: transparent;
+}
+
+.mw-ink-add-row input[type="range"] {
+  width: 100%;
+}
+
+.mw-ink-add-row output {
+  min-width: 32px;
+  text-align: end;
+}
+
+.mw-ink-add-error {
+  margin: 0;
+  color: #d1242f;
+}
+
+.mw-ink-remove-selection {
+  justify-self: start;
+}
+
+/* 图形选择：图标图例（替代下拉框） */
+.mw-ink-shape-legend {
+  display: flex;
+  gap: 3px;
+  padding: 2px;
+  border: 1px solid var(--border-color, #e1e4e8);
+  border-radius: 6px;
+  background: var(--bg-color, #fff);
+}
+
+.mw-ink-shape-option {
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 26px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-color, #24292f);
+  cursor: pointer;
+}
+
+.mw-ink-shape-option:hover {
+  background: var(--item-hover-bg-color, #f3f4f6);
+}
+
+.mw-ink-shape-option.is-active {
+  color: var(--primary-color, #2563eb);
+  background: color-mix(in srgb, var(--primary-color, #2563eb) 14%, transparent);
+  border-color: color-mix(in srgb, var(--primary-color, #2563eb) 45%, transparent);
+}
+
+/* 面板里「图形」这一行需要更宽的控件区 */
+.mw-ink-tool-panel label:has(.mw-ink-shape-legend) {
+  align-items: flex-start;
+}
+
+/* 选中操作面板：宽度足够容纳提示语与动作按钮 */
+.mw-ink-tool-panel:has(.mw-ink-hand-hint) {
+  width: 248px;
+}
+
+.mw-ink-panel-header {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  padding-bottom: 6px;
+  border-bottom: 1px solid color-mix(in srgb, var(--border-color, #e1e4e8) 75%, transparent);
+  font-weight: 600;
+}
+
+.mw-ink-panel-header small {
+  font-weight: 400;
+  font-size: 11px;
+  color: var(--meta-mark-color, #6e7781);
+}
+
+.mw-ink-color-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.mw-ink-color-swatches {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.mw-ink-tool-panel button.mw-ink-swatch {
+  width: 15px;
+  height: 15px;
+  padding: 0;
+  border-radius: 999px;
+  border: 1.5px solid color-mix(in srgb, #000 16%, transparent);
+  cursor: pointer;
+}
+
+.mw-ink-tool-panel button.mw-ink-swatch.is-active {
+  box-shadow: 0 0 0 2px var(--bg-color, #fff), 0 0 0 3.5px var(--primary-color, #2563eb);
+}
+
+.mw-ink-tool-panel button.mw-ink-remove-selection.is-danger {
+  color: #dc2626;
+  border-color: color-mix(in srgb, #dc2626 42%, var(--border-color, #e1e4e8));
+  background: color-mix(in srgb, #dc2626 8%, var(--bg-color, #fff));
+  cursor: pointer;
+}
+
+.mw-ink-tool-panel button.mw-ink-remove-selection.is-danger:disabled {
+  color: var(--meta-mark-color, #8c959f);
+  border-color: var(--border-color, #e1e4e8);
+  background: transparent;
+  opacity: 0.55;
+  cursor: default;
+}
+
+.mw-ink-hand-hint {
+  margin: 0;
+  color: var(--meta-mark-color, #57606a);
+  font-size: 11.5px;
+  line-height: 1.5;
+}
+
+.mw-ink-hand-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.mw-ink-hand-actions button {
+  flex: 1 1 auto;
+  min-width: 56px;
+  padding: 4px 6px;
+  cursor: pointer;
+}
+
+.mw-ink-hand-actions button:disabled {
+  opacity: 0.45;
+  cursor: default;
 }
 
 .mw-ink-tool-panel {
@@ -58,14 +409,14 @@
   z-index: 50;
   top: calc(100% + 6px);
   display: grid;
-  gap: 7px;
-  width: 202px;
-  padding: 10px;
+  gap: 8px;
+  width: 236px;
+  padding: 10px 12px;
   color: var(--text-color, #24292f);
   background: var(--bg-color, #fff);
   border: 1px solid var(--border-color, #e1e4e8);
-  border-radius: 6px;
-  box-shadow: 0 5px 16px #0002;
+  border-radius: 8px;
+  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.14);
   font-size: 12px;
 }
 

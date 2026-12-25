@@ -103,9 +103,9 @@ export const INSERT_CATALOG: InsertCatalogEntry[] = [
   },
   {
     id: "mw_canvas",
-    label: "绘图块",
-    description: "在文档中手绘和标注文字",
-    keywords: ["draw", "canvas", "huatu", "绘图", "画布", "手绘"],
+    label: "自由画布",
+    description: "在文档内嵌入可缩放的自由绘图与图文标注画布",
+    keywords: ["draw", "canvas", "free", "huatu", "huabu", "绘图", "绘图块", "自由画布", "手绘", "白板"],
     icon: "✎",
     group: "diagram",
   },

@@ -36,6 +36,7 @@ describe("normalizeEditorBehavior", () => {
       autoLink: false,
       restoreSession: false,
       codeWrap: true,
+      touchDraw: DEFAULT_EDITOR_BEHAVIOR.touchDraw,
     });
   });
 

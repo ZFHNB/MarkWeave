@@ -2,6 +2,7 @@ import { describe, it, expect, afterEach } from "vitest";
 import {
   BUILT_IN_THEMES,
   applyBuiltInTheme,
+  effectiveEditorTheme,
   getAllThemes,
   getCustomThemes,
   getTheme,
@@ -10,6 +11,26 @@ import {
 } from "../src/platform/themes";
 
 describe("built-in themes", () => {
+  it("unloads the Night stylesheet and marker in daylight and restores them on return", () => {
+    const preferred = "night";
+    try {
+      for (const night of [true, false, true]) {
+        applyBuiltInTheme(effectiveEditorTheme(preferred, night));
+        expect(document.body.dataset.markweaveTheme).toBe(night ? "night" : undefined);
+        expect(Boolean(document.getElementById("markweave-theme"))).toBe(night);
+      }
+    } finally {
+      applyBuiltInTheme("default");
+    }
+  });
+
+  it("uses the adaptive layout when the preferred palette conflicts with the current mode", () => {
+    for (const { id, dark } of BUILT_IN_THEMES) {
+      expect(effectiveEditorTheme(id, dark)).toBe(id);
+      expect(effectiveEditorTheme(id, !dark)).toBe("default");
+    }
+    expect(effectiveEditorTheme("missing", true)).toBe("default");
+  });
   it("includes the ported Typora themes", () => {
     const ids = BUILT_IN_THEMES.map((theme) => theme.id);
     expect(ids).toEqual(expect.arrayContaining(["default", "github", "newsprint", "pixyll", "whitey", "night"]));

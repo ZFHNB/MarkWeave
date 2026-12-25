@@ -19,7 +19,7 @@ import {
 import { confirmDialog, escapeHtml, openDialog } from "../../../../ui/components";
 import type { Citation, Note } from "../../types";
 import { useAiStore } from "../../store/aiStore";
-import { useNotesStore } from "../../store/notesStore";
+import { notesForScope, useNotesStore } from "../../store/notesStore";
 import { useSettingsStore } from "../../store/settingsStore";
 import { useUiStore } from "../../store/uiStore";
 import { cn } from "../../lib/utils";
@@ -92,11 +92,11 @@ export function ChatTab() {
     () => notes.filter((note) => !note.archived),
     [notes],
   );
-  const citeIds = citeScope.mode === "notes" ? citeScope.ids : [];
   const selectedCiteNotes = useMemo(
-    () => activeNotes.filter((note) => citeIds.includes(note.id)),
-    [activeNotes, citeIds],
+    () => notesForScope(citeScope, notes, currentNoteId),
+    [citeScope, notes, currentNoteId],
   );
+  const citeIds = selectedCiteNotes.map(note => note.id);
   const citeGroups = useMemo(() => {
     const map = new Map<string, Note[]>();
     for (const note of activeNotes) {
@@ -114,14 +114,9 @@ export function ChatTab() {
       });
   }, [activeNotes]);
 
-  const citeSummary =
-    citeScope.mode === "current"
-      ? currentNote
-        ? `当前笔记 · ${currentNote.title || "未命名笔记"}`
-        : "当前没有打开的笔记"
-      : citeIds.length > 0
-        ? `已选 ${citeIds.length} 篇笔记`
-        : "尚未选择笔记";
+  const citeSummary = citeIds.length
+    ? `已选 ${citeIds.length} 篇笔记`
+    : citeScope.mode === "current" ? "当前没有打开的笔记" : "尚未选择笔记";
 
   const citedNotes = useMemo(() => {
     const noteById = new Map(notes.map((note) => [note.id, note]));
@@ -518,7 +513,7 @@ export function ChatTab() {
             >
               {citeSummary}
             </span>
-            {citeScope.mode === "current" || citeIds.length > 0 ? (
+            {citeIds.length > 0 ? (
               <button
                 type="button"
                 className="cite-action ui-focus inline-flex shrink-0 items-center rounded px-1.5 text-[10.5px] text-[var(--cite-muted)] hover:bg-[var(--cite-hover)] hover:text-[var(--cite-accent)]"
@@ -541,7 +536,7 @@ export function ChatTab() {
             </button>
           </div>
 
-          {citeScope.mode === "notes" && selectedCiteNotes.length > 0 ? (
+          {selectedCiteNotes.length > 0 ? (
             <div
               className="cite-chip-list px-2"
               aria-label="已选择引用的笔记"

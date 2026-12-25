@@ -183,4 +183,64 @@ describe("native ink backups", () => {
     expect(await readInkCompanion(target)).toBe(saved.annotated);
     expect(await readInkCompanion(original)).toBeNull();
   });
+
+  it("stores bound ink companions in configured backupDir without creating sibling .markweave-history", async () => {
+    const { writeDocumentContent } = require("../electron/document-ink-storage.cjs");
+    const docsA = path.join(folder, "dirA");
+    const docsB = path.join(folder, "dirB");
+    const backupRoot = path.join(folder, "central-backups");
+    const noteA = path.join(docsA, "README.md");
+    const noteB = path.join(docsB, "README.md");
+    const snapA = snapshot("目录A的笔记");
+    const snapB = snapshot("目录B的笔记");
+
+    await writeDocumentContent(noteA, snapA.markdown, snapA, { backupDir: backupRoot });
+    await writeDocumentContent(noteB, snapB.markdown, snapB, { backupDir: backupRoot });
+
+    // .md 所在目录完全干净，不再产生 .markweave-history 或杂散 .mw 文件
+    expect(await fs.readdir(docsA)).toEqual(["README.md"]);
+    expect(await fs.readdir(docsB)).toEqual(["README.md"]);
+
+    const boundA = inkBackupPaths(noteA, { backupDir: backupRoot });
+    const boundB = inkBackupPaths(noteB, { backupDir: backupRoot });
+    expect(boundA.directory).not.toBe(boundB.directory);
+    expect(JSON.parse(await fs.readFile(boundA.bindingMetaPath, "utf8")).sourcePath).toBe(noteA);
+    expect(JSON.parse(await fs.readFile(boundB.bindingMetaPath, "utf8")).sourcePath).toBe(noteB);
+    expect(await readInkCompanion(noteA, { backupDir: backupRoot })).toBe(snapA.annotated);
+    expect(await readInkCompanion(noteB, { backupDir: backupRoot })).toBe(snapB.annotated);
+  });
+
+  it("falls back to reading legacy sibling .markweave-history companions and defaults new .mw saves to defaultMwDir", async () => {
+    const legacyDoc = path.join(folder, "legacy", "note.md");
+    const backupRoot = path.join(folder, "central-backups");
+    const mwStore = path.join(folder, "mw-store");
+    const legacySnap = snapshot("旧版同级历史笔迹");
+
+    await save(legacyDoc, legacySnap);
+    expect(await readInkCompanion(legacyDoc, { backupDir: backupRoot })).toBe(legacySnap.annotated);
+
+    const movedDoc = path.join(folder, "legacy", "migrated.md");
+    await renameDocumentWithInk(legacyDoc, movedDoc, { backupDir: backupRoot });
+    expect(await readInkCompanion(movedDoc, { backupDir: backupRoot })).toBe(legacySnap.annotated);
+    expect(await fs.readFile(inkBackupPaths(movedDoc, { backupDir: backupRoot }).markdown, "utf8")).toBe(
+      legacySnap.markdown
+    );
+
+    const dialog = vi.fn().mockResolvedValue({ canceled: true });
+    await saveDocumentFile(
+      {
+        content: legacySnap.annotated,
+        inkBackup: legacySnap,
+        format: "mw",
+        suggestedName: "画布.mw",
+        sourceDocumentPath: legacyDoc,
+      },
+      dialog,
+      folder,
+      { defaultMwDir: mwStore, backupDir: backupRoot }
+    );
+    expect(dialog).toHaveBeenCalledWith(
+      expect.objectContaining({ defaultPath: path.join(mwStore, "画布.mw") })
+    );
+  });
 });

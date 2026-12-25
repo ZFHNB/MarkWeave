@@ -3,7 +3,7 @@ import { toast } from "../../../ui/components";
 import type { Citation } from "../types";
 import { useNotesStore } from "./notesStore";
 
-export type AiTab = "chat" | "related" | "graph" | "summary";
+export type AiTab = "chat" | "translation" | "related" | "graph" | "summary";
 export const AI_MIN_WIDTH = 300;
 const WIDTH_KEY = "markweave-ai-panel-width";
 

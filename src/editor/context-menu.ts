@@ -87,7 +87,7 @@ export class ContextMenu {
           { id: "insert-mermaid", label: "Mermaid 流程图", run: () => this.editor.executeInsertAction("mermaid") },
           { id: "insert-uml", label: "UML 图形…", run: () => this.editor.executeInsertAction("uml") },
           ...(this.editor.canInsertMwCanvas?.() ? [
-            { id: "insert-mw-canvas", label: "绘图块", run: () => this.editor.executeInsertAction("mw_canvas") },
+            { id: "insert-mw-canvas", label: "自由画布（绘图块）", run: () => this.editor.executeInsertAction("mw_canvas") },
           ] : []),
           { id: "insert-image", label: "图片…", shortcut: "Ctrl+Shift+I", run: () => this.editor.executeInsertAction("image") },
           { id: "insert-sep-1", label: "", separator: true },

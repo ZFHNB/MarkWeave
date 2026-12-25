@@ -1,5 +1,6 @@
 import { EditorState, TextSelection, Selection } from "prosemirror-state";
 import { EditorView } from "prosemirror-view";
+import type { EditTarget, TextChange } from "../translation/edit";
 import type { Node as PMNode } from "prosemirror-model";
 import { closeHistory, history, isHistoryTransaction, undo, redo } from "prosemirror-history";
 import { keymap } from "prosemirror-keymap";
@@ -8,7 +9,7 @@ import { splitListItem, liftListItem, sinkListItem } from "prosemirror-schema-li
 
 import { schema } from "./schema";
 import { getDocumentInk } from "../drawing/document-ink";
-import { DocumentInkOverlay } from "./document-ink-overlay";
+import { DocumentInkOverlay, type DocumentInkPaneHooks } from "./document-ink-overlay";
 import { createDocumentInkPlugin } from "./plugins/document-ink";
 import { createSyntaxFoldingPlugin } from "./plugins/syntax-folding";
 import { createCodeHighlightPlugin } from "./code/highlight-plugin";
@@ -25,6 +26,7 @@ import {
   createFootnoteSyncPlugin,
 } from "./nodeviews/footnote";
 import { createFootnoteHoverPlugin } from "./plugins/footnote-hover";
+import { createCrossReferencePlugin } from "./plugins/cross-references";
 import { createEmojiAutocompletePlugin } from "./plugins/emoji-autocomplete";
 import { createSlashMenuPlugin } from "./plugins/slash-menu";
 import { createWikilinkPlugin } from "./plugins/wikilinks";
@@ -60,7 +62,9 @@ import {
   insertFrontMatterBlock,
   handleTripleDashEnter,
 } from "./commands/editing";
-import { markdownToDoc, docToMarkdown, blockSpans } from "./serializer/markdown";
+import { markdownToDoc, docToMarkdown, blockSpans, markdownWithBlockSpans } from "./serializer/markdown";
+import { pickBestNestedBlockIndex } from "../search/highlight-target";
+import { createSearchJumpHighlightPlugin, searchJumpHighlightKey } from "./plugins/search-jump-highlight";
 import { extractHeadings, type HeadingItem } from "./outline";
 import { computeStats } from "./stats";
 import { tableEditing, addRowAfter, deleteRow } from "prosemirror-tables";
@@ -85,6 +89,8 @@ export interface EditorOptions {
   onOutlineChange?: (headings: HeadingItem[]) => void;
   onWordCountChange?: (stats: { words: number; chars: number; lines: number }) => void;
   isTypewriterEnabled?: () => boolean;
+  /** 手指是否可落墨（默认 false：手指用于滚动） */
+  isTouchDrawEnabled?: () => boolean;
   isAutoPairEnabled?: () => boolean;
   isSmartPunctuationEnabled?: () => boolean;
   getIndentSize?: () => number;
@@ -100,6 +106,10 @@ export interface EditorOptions {
    * 返回 null 时退回 data URL 内联。
    */
   persistImage?: (file: File) => Promise<string | null>;
+  /** 把剪贴板 HTML 里的图片地址落盘（返回 null 时退回内联 data URL） */
+  persistImageSrc?: (src: string) => Promise<string | null>;
+  /** 把任意图片地址读成 data URL（HTML 剪贴板 / 远程图片的内联兜底） */
+  fetchImageAsDataUrl?: (src: string) => Promise<string | null>;
   /** 图片右键菜单用到的平台能力 */
   revealImageInFolder?: (path: string) => Promise<boolean> | void;
   copyImageToClipboard?: (src: string, absolutePath: string | null) => Promise<boolean>;
@@ -123,6 +133,8 @@ export interface EditorOptions {
   onOpenNoteLink?: (href: string) => void;
   /** 从剪贴板粘贴 HTML/Excel 表格自动转为 Markdown 表格时的回调（支持一键还原纯文本） */
   onSmartTableConverted?: (info: SmartTableConversionInfo) => void;
+  /** 撤销/重做执行后回调（用于给墨迹变化提示） */
+  onHistoryApplied?: (info: { redo: boolean; strokesBefore: number; strokesAfter: number }) => void;
   /** UML 图元锚点漂移检查 */
   onCheckUmlDrift?: (doc: UMLDocument, rawPath: string) => void;
 }
@@ -132,6 +144,8 @@ export class MarkWeaveEditor {
   private options: EditorOptions;
   private readonly canvasViews = new Set<MwCanvasView>();
   private keepViewport = false;
+  private searchHighlightTimer: ReturnType<typeof setTimeout> | null = null;
+  private searchHighlightSeq = 0;
 
   private createState(doc: PMNode, cursor?: number): EditorState {
     const safeDoc = ensureTrailingParagraphNode(doc);
@@ -210,12 +224,16 @@ export class MarkWeaveEditor {
         }),
         createMarkdownPastePlugin(),
         createFootnoteHoverPlugin(),
+        createCrossReferencePlugin(),
         createFootnoteSyncPlugin(),
         createSearchPlugin(),
+        createSearchJumpHighlightPlugin(),
         createImagePlugin({
           // 注意：这里写进 Markdown 的必须是相对路径或 data URL，
           // 不能是 file:// 绝对路径——否则文档一换机器就全裂图。
           persistFile: (file) => this.options.persistImage?.(file) ?? Promise.resolve(null),
+          persistImageSrc: (src) => this.options.persistImageSrc?.(src) ?? Promise.resolve(null),
+          fetchImageAsDataUrl: (src) => this.options.fetchImageAsDataUrl?.(src) ?? Promise.resolve(null),
         }),
         createAutoPairPlugin({
           isEnabled: () => this.options.isAutoPairEnabled?.() ?? true,
@@ -297,6 +315,7 @@ export class MarkWeaveEditor {
         const inkOnly = tr.docChanged && getDocumentInk(previousState.doc) !== getDocumentInk(newState.doc) &&
           previousState.doc.content.eq(newState.doc.content);
         const movedBlock = tr.getMeta(blockDragKey) === true;
+        const historyRedo = tr.getMeta("history$")?.redo === true;
         const replaceScroll = tr.getMeta("replaceMarkdown");
         const preserve = inkOnly || isHistoryTransaction(tr) || movedBlock;
         this.updateViewState(newState, replaceScroll ?? (preserve ? "preserve" : "default"));
@@ -313,6 +332,14 @@ export class MarkWeaveEditor {
         }
         if (!inkOnly && (tr.docChanged || tr.selectionSet)) {
           this.options.onSelectionChange?.(this.view.state.selection.from);
+        }
+        if (isHistoryTransaction(tr) && this.options.onHistoryApplied) {
+          const strokes = (doc: typeof newState.doc) => (getDocumentInk(doc)?.strokes ?? []).length;
+          this.options.onHistoryApplied({
+            redo: historyRedo,
+            strokesBefore: strokes(previousState.doc),
+            strokesAfter: strokes(newState.doc),
+          });
         }
         this.options.onStateChange?.(this.view.state);
       },
@@ -335,8 +362,22 @@ export class MarkWeaveEditor {
     return this.view.state;
   }
 
-  public attachDocumentInk(scroller: HTMLElement, button: HTMLButtonElement, toolbar: HTMLElement): DocumentInkOverlay {
-    return new DocumentInkOverlay(this.view, scroller, button, toolbar, () => this.options.onInsertMwCanvas?.());
+  public attachDocumentInk(
+    scroller: HTMLElement,
+    button: HTMLButtonElement,
+    toolbar: HTMLElement,
+    paneHooks?: DocumentInkPaneHooks,
+  ): DocumentInkOverlay {
+    return new DocumentInkOverlay(
+      this.view,
+      scroller,
+      button,
+      toolbar,
+      () => this.options.onInsertMwCanvas?.(),
+      (redo) => this.applyHistory(redo),
+      () => this.options.isTouchDrawEnabled?.() ?? false,
+      paneHooks,
+    );
   }
 
   public runCommand(command: import("prosemirror-state").Command): boolean {
@@ -517,26 +558,221 @@ export class MarkWeaveEditor {
     return blockSpans(this.view.state.doc);
   }
 
-  public scrollToMarkdownOffset(offset: number, highlightEnd?: number): void {
-    const spans = this.getBlockSpans();
+  private clearSearchHighlight(dispatch = true): void {
+    if (this.searchHighlightTimer) {
+      clearTimeout(this.searchHighlightTimer);
+      this.searchHighlightTimer = null;
+    }
+    if (dispatch && searchJumpHighlightKey.getState(this.view.state)) {
+      this.view.dispatch(
+        this.view.state.tr
+          .setMeta(searchJumpHighlightKey, null)
+          .setMeta("replaceMarkdown", "preserve")
+          .setMeta("addToHistory", false)
+      );
+    }
+  }
+
+  private collectNestedPmCandidates(
+    topNode: PMNode,
+    topBlockPos: number
+  ): Array<{ from: number; to: number; text: string }> {
+    const compositeContainers = new Set(["bullet_list", "ordered_list", "task_list", "blockquote", "table"]);
+    if (!compositeContainers.has(topNode.type.name)) return [];
+    const candidates: Array<{ from: number; to: number; text: string }> = [];
+    topNode.descendants((node, relPos, parent) => {
+      const absFrom = topBlockPos + 1 + relPos;
+      const absTo = absFrom + node.nodeSize;
+      if (node.type.name === "list_item" || node.type.name === "task_item") {
+        let hasNestedList = false;
+        let directParagraph: { from: number; to: number; text: string } | null = null;
+        let childOffset = 0;
+        for (let i = 0; i < node.childCount; i++) {
+          const child = node.child(i);
+          if (
+            child.type.name === "bullet_list" ||
+            child.type.name === "ordered_list" ||
+            child.type.name === "task_list"
+          ) {
+            hasNestedList = true;
+          } else if (!directParagraph && child.type.name === "paragraph" && child.textContent.trim().length > 0) {
+            const pFrom = absFrom + 1 + childOffset;
+            directParagraph = { from: pFrom, to: pFrom + child.nodeSize, text: child.textContent };
+          }
+          childOffset += child.nodeSize;
+        }
+        if (hasNestedList) {
+          if (directParagraph) candidates.push(directParagraph);
+          return true;
+        }
+        if (node.textContent.trim().length > 0) {
+          candidates.push({ from: absFrom, to: absTo, text: node.textContent });
+        }
+        return false;
+      }
+      if (node.type.name === "table_row" || node.type.name === "heading" || node.type.name === "code_block") {
+        if (node.textContent.trim().length > 0) {
+          candidates.push({ from: absFrom, to: absTo, text: node.textContent });
+        }
+        return false;
+      }
+      if (node.type.name === "paragraph" && parent?.type.name === "blockquote") {
+        if (node.textContent.trim().length > 0) {
+          candidates.push({ from: absFrom, to: absTo, text: node.textContent });
+        }
+        return false;
+      }
+      return true;
+    });
+    return candidates;
+  }
+
+  private scrollElementIntoUpperThird(el: HTMLElement): void {
+    const scroller = this.editorScroller();
+    if (!scroller) {
+      el.scrollIntoView?.({ behavior: "smooth", block: "center" });
+      return;
+    }
+    const scrollerRect = scroller.getBoundingClientRect();
+    const elRect = el.getBoundingClientRect();
+    const desiredOffset = Math.min(180, Math.max(48, scrollerRect.height * 0.25));
+    const nextTop = Math.max(0, scroller.scrollTop + (elRect.top - scrollerRect.top) - desiredOffset);
+    scroller.scrollTo?.({ top: nextTop, behavior: "auto" });
+    if (scroller.scrollTop === 0 && nextTop > 0) {
+      scroller.scrollTop = nextTop;
+    }
+  }
+
+  public scrollToMarkdownOffset(offset: number, highlightEnd?: number, query?: string): void {
+    const { markdown, spans } = markdownWithBlockSpans(this.view.state.doc);
     if (!spans.length) return;
     const first = spans.findIndex((span) => span.end > offset);
     const index = first < 0 ? spans.length - 1 : first;
-    this.focus();
-    this.scrollToBlockIndex(index);
-    if (highlightEnd === undefined) return;
-    this.view.state.doc.forEach((_node, position, block) => {
-      const span = spans[block];
-      if (!span || block < index || (block > index && span.start >= highlightEnd)) return;
-      const element = this.view.nodeDOM(position);
-      if (element instanceof HTMLElement) {
-        element.animate?.([
-          { backgroundColor: "color-mix(in srgb, var(--primary-color) 24%, transparent)" },
-          { backgroundColor: "color-mix(in srgb, var(--primary-color) 24%, transparent)", offset: 0.55 },
-          { backgroundColor: "transparent" },
-        ], { duration: 2400, easing: "ease-out" });
+    const sliceEnd = highlightEnd ?? Math.min(markdown.length, offset + 220);
+    const passageSlice = markdown.slice(Math.max(0, offset), Math.max(offset + 1, sliceEnd));
+
+    let blockPos = 0;
+    for (let i = 0; i < index; i++) blockPos += this.view.state.doc.child(i).nodeSize;
+    const topNode = this.view.state.doc.child(index);
+
+    let targetFrom = blockPos;
+    let targetTo = blockPos + topNode.nodeSize;
+    const candidates = this.collectNestedPmCandidates(topNode, blockPos);
+    if (candidates.length > 0) {
+      const span = spans[index];
+      const ratio =
+        span && span.end > span.start ? (offset - span.start) / (span.end - span.start) : 0;
+      const picked = pickBestNestedBlockIndex(
+        candidates.map((c) => c.text),
+        passageSlice,
+        query,
+        ratio
+      );
+      if (picked >= 0 && candidates[picked]) {
+        targetFrom = candidates[picked].from;
+        targetTo = candidates[picked].to;
       }
-    });
+    }
+
+    if (highlightEnd !== undefined) {
+      if (this.searchHighlightTimer) {
+        clearTimeout(this.searchHighlightTimer);
+        this.searchHighlightTimer = null;
+      }
+      if (searchJumpHighlightKey.getState(this.view.state)?.from === targetFrom) {
+        this.view.dispatch(
+          this.view.state.tr
+            .setMeta(searchJumpHighlightKey, null)
+            .setMeta("replaceMarkdown", "preserve")
+            .setMeta("addToHistory", false)
+        );
+        void this.view.dom.offsetWidth;
+      }
+      this.searchHighlightSeq += 1;
+      this.view.dispatch(
+        this.view.state.tr
+          .setMeta(searchJumpHighlightKey, { from: targetFrom, to: targetTo, seq: this.searchHighlightSeq })
+          .setMeta("replaceMarkdown", "preserve")
+          .setMeta("addToHistory", false)
+      );
+      this.searchHighlightTimer = setTimeout(() => {
+        this.clearSearchHighlight(true);
+      }, 3600);
+    }
+
+    this.focus();
+    const dom = this.view.nodeDOM(targetFrom);
+    const fallbackDom = this.view.nodeDOM(blockPos);
+    const targetEl = dom instanceof HTMLElement ? dom : fallbackDom instanceof HTMLElement ? fallbackDom : null;
+    if (targetEl) {
+      this.scrollElementIntoUpperThird(targetEl);
+    } else {
+      this.scrollToBlockIndex(index);
+    }
+  }
+
+  /** Keep inline code, links and math when translating a partial selection. */
+  public getMarkdownSelection(): { text: string; start: number } | undefined {
+    const { selection, doc } = this.view.state;
+    if (selection.empty) return;
+    const text = docToMarkdown(doc.type.create(null, selection.content().content), { includeDocumentInk: false }).trim();
+    if (!text) return;
+    const { markdown, spans } = markdownWithBlockSpans(doc);
+    const block = spans[selection.$from.index(0)];
+    const offset = block ? markdown.indexOf(text, block.start) : -1;
+    return { text, start: block && offset >= block.start && offset < block.end ? offset : block?.start ?? 0 };
+  }
+
+  /** Bind a proposal to a concrete editor revision. Only text in a single
+   * inline run may change, and the serialized result must match byte for byte. */
+  public editTarget(isActive: () => boolean, path?: string): EditTarget {
+    const { doc, selection } = this.view.state;
+    const { markdown, spans } = markdownWithBlockSpans(doc);
+    // An atom (notably YAML front matter) may be selected on initial load.
+    // Only an actual text selection constrains proofreading.
+    let selected = selection instanceof TextSelection && !selection.empty ? this.getMarkdownSelection() : undefined;
+    if (selected && selection.$from.sameParent(selection.$to)) {
+      const sentinel = "\uE000mw-edit\uE001";
+      const text = doc.textBetween(selection.from, selection.to);
+      const marked = this.view.state.tr.insertText(sentinel, selection.from, selection.to);
+      const probe = docToMarkdown(marked.doc, { includeDocumentInk: false });
+      const start = probe.indexOf(sentinel);
+      if (start >= 0 && !markdown.includes(sentinel) && probe.replace(sentinel, () => text) === markdown) {
+        selected = { text, start };
+      }
+    }
+    const cursor = spans[selection.$from.index(0)]?.start ?? 0;
+    const current = () => isActive() && this.view.state.doc === doc;
+    return {
+      markdown, path, current,
+      selection: selected ? { start: selected.start, end: selected.start + selected.text.length } : { start: cursor, end: cursor },
+      apply: ({ start, before, after }: TextChange) => {
+        if (!current() || !before || !after || !markdown.startsWith(before, start)) return false;
+        const index = spans.findIndex(span => span.start <= start && start + before.length <= span.end);
+        if (index < 0) return false;
+        const block = doc.child(index);
+        let pos = 0;
+        for (let i = 0; i < index; i++) pos += doc.child(i).nodeSize;
+        const expected = markdown.slice(0, start) + after + markdown.slice(start + before.length);
+        let change: ReturnType<typeof closeHistory> | undefined;
+        block.descendants((node, offset, parent) => {
+          if (change || node.type.spec.code) return false;
+          if (!node.isText || !node.text || parent?.type.spec.code || node.marks.some(mark => mark.type.spec.code)) return;
+          for (let i = node.text.indexOf(before); i !== -1; i = node.text.indexOf(before, i + 1)) {
+            const from = pos + offset + 1 + i;
+            const tr = this.view.state.tr.replaceWith(from, from + before.length, schema.text(after, node.marks));
+            if (docToMarkdown(tr.doc, { includeDocumentInk: false }) !== expected) continue;
+            change = closeHistory(tr.setSelection(TextSelection.create(tr.doc, from, from + after.length)));
+            break;
+          }
+        });
+        if (!change) return false;
+        this.view.dispatch(change.scrollIntoView());
+        this.view.dispatch(closeHistory(this.view.state.tr));
+        this.focus();
+        return true;
+      },
+    };
   }
 
   /** 当前选区文本；无选区时返回空串 */
@@ -889,6 +1125,7 @@ export class MarkWeaveEditor {
   }
 
   public destroy() {
+    this.clearSearchHighlight(false);
     if (this.derivedTimer) {
       clearTimeout(this.derivedTimer);
       this.derivedTimer = null;

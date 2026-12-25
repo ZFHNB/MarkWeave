@@ -4,7 +4,17 @@ const { contextBridge, ipcRenderer, webUtils } = require("electron");
 
 contextBridge.exposeInMainWorld("markweave", {
   isDesktop: true,
+  titleBar: process.platform === "win32" ? {
+    setDark: (dark) => ipcRenderer.send("window:title-dark", dark),
+    popup: (id, x, y) => ipcRenderer.invoke("window:popup-menu", id, x, y),
+    onMenuTitles: (callback) => {
+      const update = (_event, titles) => callback(titles);
+      ipcRenderer.on("window:menu-titles", update);
+      return () => ipcRenderer.removeListener("window:menu-titles", update);
+    },
+  } : undefined,
   openFile: (options) => ipcRenderer.invoke("file:open-dialog", options),
+  saveTranslation: (payload) => ipcRenderer.invoke("file:save-translation", payload),
   /**
    * 取拖入文件的磁盘路径。
    *
@@ -56,6 +66,9 @@ contextBridge.exposeInMainWorld("markweave", {
   writeHistory: (payload) => ipcRenderer.invoke("history:write", payload),
   listHistory: (dir) => ipcRenderer.invoke("history:list", dir),
   removeHistory: (payload) => ipcRenderer.invoke("history:remove", payload),
+  getStorageConfig: () => ipcRenderer.invoke("storage:get-config"),
+  setStorageConfig: (patch) => ipcRenderer.invoke("storage:set-config", patch),
+  openStorageDirectory: (dir) => ipcRenderer.invoke("storage:open-dir", dir),
   chooseDirectory: () => ipcRenderer.invoke("dialog:choose-directory"),
   detectPandoc: () => ipcRenderer.invoke("pandoc:detect"),
   startModelRequest: (request) => ipcRenderer.invoke("ai-model:start", request),

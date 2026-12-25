@@ -1,0 +1,237 @@
+[
+  {
+    "id": "T01",
+    "context": "模型 API 使用说明",
+    "source": "Use an access token to request up to 512 output tokens.",
+    "reference": "使用访问令牌发起请求，最多生成 512 个输出 token。",
+    "terms": [
+      {
+        "source": "access token",
+        "occurrence": 1,
+        "sense": "身份认证",
+        "target": "访问令牌"
+      },
+      {
+        "source": "output tokens",
+        "occurrence": 1,
+        "sense": "模型输出的计量单位",
+        "target": "输出 token"
+      }
+    ],
+    "review": false
+  },
+  {
+    "id": "T02",
+    "context": "同一段包含模型推理与身份认证",
+    "source": "The token used to authenticate the client is unrelated to the token predicted by the model.",
+    "reference": "用于客户端身份验证的令牌与模型预测的 token 无关。",
+    "terms": [
+      {
+        "source": "token",
+        "occurrence": 1,
+        "sense": "身份验证凭据",
+        "target": "令牌"
+      },
+      {
+        "source": "token",
+        "occurrence": 2,
+        "sense": "语言模型预测单位",
+        "target": "token"
+      }
+    ],
+    "review": false
+  },
+  {
+    "id": "T03",
+    "context": "掩码语言模型的预训练",
+    "source": "The token was masked.",
+    "reference": "该 token 被掩蔽了。",
+    "terms": [
+      {
+        "source": "token",
+        "occurrence": 1,
+        "sense": "模型输入单位",
+        "target": "token"
+      }
+    ],
+    "review": false
+  },
+  {
+    "id": "T04",
+    "context": "身份认证服务的日志脱敏",
+    "source": "The token was masked.",
+    "reference": "令牌已做脱敏处理。",
+    "terms": [
+      {
+        "source": "token",
+        "occurrence": 1,
+        "sense": "身份认证凭据",
+        "target": "令牌"
+      }
+    ],
+    "review": false
+  },
+  {
+    "id": "T05",
+    "glossary": [{ "source": "token", "target": "词元", "sense": "语言模型" }],
+    "context": "本篇文献指定语言模型的 token 译为“词元”，认证术语沿用默认译法",
+    "source": "The API validates the access token before counting input tokens.",
+    "reference": "API 先验证访问令牌，再统计输入词元的数量。",
+    "terms": [
+      {
+        "source": "access token",
+        "occurrence": 1,
+        "sense": "访问凭据",
+        "target": "访问令牌"
+      },
+      {
+        "source": "input tokens",
+        "occurrence": 1,
+        "sense": "模型输入单位，使用本篇偏好",
+        "target": "输入词元"
+      }
+    ],
+    "review": false
+  },
+  {
+    "id": "T06",
+    "context": "模型接口文档，行内代码原样保留",
+    "source": "Set `max_tokens` to 512 and keep `access_token` out of logs.",
+    "reference": "将 `max_tokens` 设为 512，避免将 `access_token` 写入日志。",
+    "terms": [
+      {
+        "source": "`max_tokens`",
+        "occurrence": 1,
+        "sense": "代码标识符",
+        "target": "`max_tokens`"
+      },
+      {
+        "source": "`access_token`",
+        "occurrence": 1,
+        "sense": "代码标识符",
+        "target": "`access_token`"
+      }
+    ],
+    "review": false
+  },
+  {
+    "id": "T07",
+    "context": "自然语言处理，避免在长词中替换子串",
+    "source": "The tokenizer splits the input into subword tokens.",
+    "reference": "分词器将输入切分为子词 token。",
+    "terms": [
+      {
+        "source": "tokenizer",
+        "occurrence": 1,
+        "sense": "分词工具",
+        "target": "分词器"
+      },
+      {
+        "source": "subword tokens",
+        "occurrence": 1,
+        "sense": "语言模型的子词单位",
+        "target": "子词 token"
+      }
+    ],
+    "review": false
+  },
+  {
+    "id": "T08",
+    "context": "机器学习与电力工程交叉研究",
+    "source": "A Transformer predicts the temperature of the power transformer.",
+    "reference": "Transformer 模型预测电力变压器的温度。",
+    "terms": [
+      {
+        "source": "Transformer",
+        "occurrence": 1,
+        "sense": "神经网络架构",
+        "target": "Transformer"
+      },
+      {
+        "source": "power transformer",
+        "occurrence": 1,
+        "sense": "电力设备",
+        "target": "电力变压器"
+      }
+    ],
+    "review": false
+  },
+  {
+    "id": "T09",
+    "context": "生成式模型采样，保留数值和引文",
+    "source": "We set the sampling temperature to 0.7 [12].",
+    "reference": "我们将采样温度设为 0.7 [12]。",
+    "terms": [
+      {
+        "source": "sampling temperature",
+        "occurrence": 1,
+        "sense": "生成模型的采样参数",
+        "target": "采样温度"
+      },
+      {
+        "source": "0.7 [12]",
+        "occurrence": 1,
+        "sense": "数值和引用",
+        "target": "0.7 [12]"
+      }
+    ],
+    "review": false
+  },
+  {
+    "id": "T10",
+    "context": "自然语言处理，论文原文已指定模型名称与缩写",
+    "source": "We use multi-head attention (MHA) in the encoder.",
+    "reference": "我们在编码器中使用多头注意力机制（MHA）。",
+    "terms": [
+      {
+        "source": "multi-head attention",
+        "occurrence": 1,
+        "sense": "模型组件",
+        "target": "多头注意力机制"
+      },
+      {
+        "source": "MHA",
+        "occurrence": 1,
+        "sense": "缩写",
+        "target": "MHA"
+      },
+      {
+        "source": "encoder",
+        "occurrence": 1,
+        "sense": "模型组件",
+        "target": "编码器"
+      }
+    ],
+    "review": false
+  },
+  {
+    "id": "T11",
+    "context": "食品加工实验，术语由当前学科决定",
+    "source": "The samples were stored at room temperature.",
+    "reference": "样品在室温下保存。",
+    "terms": [
+      {
+        "source": "room temperature",
+        "occurrence": 1,
+        "sense": "环境温度",
+        "target": "室温"
+      }
+    ],
+    "review": false
+  },
+  {
+    "id": "T12",
+    "context": "缺少标题和前文，无法确定 token 所指",
+    "source": "The token was replaced.",
+    "reference": "该 token 已被替换。",
+    "terms": [
+      {
+        "source": "token",
+        "occurrence": 1,
+        "sense": "词义未定，保留原文并请求复核",
+        "target": "token"
+      }
+    ],
+    "review": true
+  }
+]

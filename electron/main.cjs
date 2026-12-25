@@ -6,8 +6,9 @@ const fs = require("fs");
 const os = require("os");
 const { execFile } = require("child_process");
 const { buildMenuTemplate } = require("./menu.cjs");
-const { saveDocumentFile } = require("./document-save.cjs");
+const { saveDocumentFile, saveTranslation } = require("./document-save.cjs");
 const { readInkCompanion, renameDocumentWithInk } = require("./document-ink-storage.cjs");
+const { loadStorageConfigSync, normalizeBindingPath, saveStorageConfig } = require("./storage-config.cjs");
 const {
   buildMineruLocalArgs,
   extractMineruZip,
@@ -77,6 +78,14 @@ protocol.registerSchemesAsPrivileged([
 
 let mainWindow = null;
 let currentLanguage = "zh";
+const useWindowOverlay = process.platform === "win32";
+function titleBarOptions(dark) {
+  return {
+    height: 36,
+    color: dark ? "#1a1c1f" : "#f2f5f7",
+    symbolColor: dark ? "#dce1e7" : "#324257",
+  };
+}
 /** 渲染层确认可以关闭后置为 true，避免 close 事件重复拦截 */
 let allowClose = false;
 
@@ -96,6 +105,10 @@ function applyApplicationMenu() {
   }, { isDev, language: currentLanguage });
   const menu = Menu.buildFromTemplate(menuTemplate);
   Menu.setApplicationMenu(menu);
+  if (useWindowOverlay && mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.setMenuBarVisibility(false);
+  }
+  return menu;
 }
 
 let pendingLaunchTarget = null;
@@ -291,7 +304,11 @@ function createWindow() {
     minWidth: 900,
     minHeight: 600,
     show: false,
-    autoHideMenuBar: false,
+    ...(useWindowOverlay ? {
+      titleBarStyle: "hidden",
+      titleBarOverlay: titleBarOptions(false),
+      autoHideMenuBar: true,
+    } : {}),
     webPreferences: {
       preload: path.join(__dirname, "preload.cjs"),
       contextIsolation: true,
@@ -364,8 +381,9 @@ ipcMain.handle("workspace:get-launch-target", async () => {
 // IPC Handlers
 ipcMain.handle("file:open-dialog", async (_event, options) => {
   const result = await dialog.showOpenDialog(mainWindow, {
-    title: "打开文件",
-    filters: options?.pdfOnly ? [{ name: "PDF 文件", extensions: ["pdf"] }] : [
+    title: options?.literature ? "导入文献并翻译" : "打开文件",
+    filters: options?.literature ? [{ name: "Markdown / PDF", extensions: ["md", "markdown", "mdown", "mkd", "pdf"] }]
+      : options?.pdfOnly ? [{ name: "PDF 文件", extensions: ["pdf"] }] : [
       { name: "MarkWeave / Markdown / 文本 / PDF", extensions: ["mw", "md", "markdown", "mdown", "mkd", "txt", "pdf"] },
       { name: "MarkWeave 文档", extensions: ["mw"] },
       { name: "Markdown 文件", extensions: ["md", "markdown", "mdown", "mkd"] },
@@ -392,25 +410,62 @@ ipcMain.handle("file:open-dialog", async (_event, options) => {
 });
 
 let lastDocumentSaveDirectory;
+let cachedStorageConfig = null;
+
+function getStorageConfig() {
+  if (!cachedStorageConfig) {
+    cachedStorageConfig = loadStorageConfigSync(app.getPath("userData"));
+  }
+  return cachedStorageConfig;
+}
+
+ipcMain.handle("storage:get-config", async () => getStorageConfig());
+
+ipcMain.handle("storage:set-config", async (_event, patch) => {
+  cachedStorageConfig = await saveStorageConfig(app.getPath("userData"), patch || {});
+  return cachedStorageConfig;
+});
+
+ipcMain.handle("storage:open-dir", async (_event, targetDir) => {
+  const cfg = getStorageConfig();
+  const dir = typeof targetDir === "string" && path.isAbsolute(targetDir.trim())
+    ? path.normalize(targetDir.trim())
+    : cfg.backupDir;
+  try {
+    await fs.promises.mkdir(dir, { recursive: true });
+    await shell.openPath(dir);
+    return { ok: true, path: dir };
+  } catch (err) {
+    console.error("打开存储目录失败:", err);
+    return { ok: false, path: null };
+  }
+});
 
 ipcMain.handle("file:save", async (_event, payload) => {
   if (!payload) return null;
   try {
+    const cfg = getStorageConfig();
     const result = await saveDocumentFile(
       {
         ...payload,
         defaultDirectory: payload.defaultDirectory ?? lastDocumentSaveDirectory,
       },
       (options) => dialog.showSaveDialog(mainWindow, options),
-      app.getPath("documents")
+      app.getPath("documents"),
+      { defaultMwDir: cfg.defaultMwDir, backupDir: cfg.backupDir }
     );
-    if (result && !payload.path) lastDocumentSaveDirectory = path.dirname(result.path);
+    if (result && !payload.path && payload.format !== "mw") {
+      lastDocumentSaveDirectory = path.dirname(result.path);
+    }
     return result;
   } catch (err) {
     console.error("Failed to save file:", err);
     return null;
   }
 });
+
+ipcMain.handle("file:save-translation", (_event, payload) =>
+  saveTranslation(payload, options => dialog.showSaveDialog(mainWindow, options)));
 
 ipcMain.handle("file:read", async (_event, targetPath, maxBytes) => {
   if (!targetPath || typeof targetPath !== "string") return null;
@@ -437,7 +492,10 @@ ipcMain.handle("file:read", async (_event, targetPath, maxBytes) => {
   }
 });
 
-ipcMain.handle("file:read-ink-companion", async (_event, targetPath) => readInkCompanion(targetPath));
+ipcMain.handle("file:read-ink-companion", async (_event, targetPath) => {
+  const cfg = getStorageConfig();
+  return readInkCompanion(targetPath, { backupDir: cfg.backupDir });
+});
 
 const MARKDOWN_EXTENSIONS = new Set([".md", ".markdown", ".mdown", ".mkd", ".txt", ".mw"]);
 
@@ -782,7 +840,8 @@ ipcMain.handle("file:rename", async (_event, payload) => {
     return null;
   }
   try {
-    await renameDocumentWithInk(payload.from, payload.to);
+    const cfg = getStorageConfig();
+    await renameDocumentWithInk(payload.from, payload.to, { backupDir: cfg.backupDir });
     return { path: payload.to };
   } catch (err) {
     if (err?.code === "EEXIST") return { error: "目标文件已存在" };
@@ -1496,8 +1555,25 @@ ipcMain.handle("themes:open-folder", async () => {
 ipcMain.handle("history:write", async (_event, payload) => {
   if (!payload || typeof payload.path !== "string") return null;
   try {
-    await fs.promises.mkdir(path.dirname(payload.path), { recursive: true });
+    const dir = path.dirname(payload.path);
+    await fs.promises.mkdir(dir, { recursive: true });
     await fs.promises.writeFile(payload.path, payload.content ?? "", "utf8");
+    if (typeof payload.sourcePath === "string" && payload.sourcePath.trim()) {
+      await fs.promises.writeFile(
+        path.join(dir, "binding.json"),
+        JSON.stringify(
+          {
+            version: 1,
+            sourcePath: payload.sourcePath,
+            canonicalPath: normalizeBindingPath(payload.sourcePath),
+            updatedAt: new Date().toISOString(),
+          },
+          null,
+          2
+        ),
+        "utf8"
+      );
+    }
     return { path: payload.path };
   } catch (err) {
     console.error("Failed to write history copy:", err);
@@ -1555,9 +1631,30 @@ ipcMain.on("app:close-confirmed", () => {
   app.quit();
 });
 
-ipcMain.handle("app:set-language", async (_event, lang) => {
+ipcMain.on("window:title-dark", ({ sender }, dark) => {
+  if (!useWindowOverlay || !mainWindow || mainWindow.isDestroyed() || sender !== mainWindow.webContents) return;
+  mainWindow.setTitleBarOverlay(titleBarOptions(dark === true));
+});
+
+ipcMain.handle("window:popup-menu", ({ sender }, id, x, y) => {
+  if (!useWindowOverlay || !mainWindow || mainWindow.isDestroyed() || sender !== mainWindow.webContents) return;
+  if (!Number.isFinite(x) || !Number.isFinite(y)) return;
+  const item = Menu.getApplicationMenu()?.items.find(entry => entry.id === id);
+  if (!item?.submenu) return;
+  const zoom = sender.getZoomFactor();
+  return new Promise(resolve => item.submenu.popup({
+    window: mainWindow,
+    x: Math.round(x * zoom), y: Math.round(y * zoom),
+    callback: () => resolve(true),
+  }));
+});
+
+ipcMain.handle("app:set-language", async ({ sender }, lang) => {
   currentLanguage = normalizeLanguage(lang);
-  applyApplicationMenu();
+  const menu = applyApplicationMenu();
+  if (useWindowOverlay) {
+    sender.send("window:menu-titles", menu.items.map(({ id, label }) => ({ id, label })));
+  }
   return true;
 });
 

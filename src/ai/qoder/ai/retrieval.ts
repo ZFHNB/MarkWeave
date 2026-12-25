@@ -3,6 +3,7 @@ import { retrieveHybridPassages } from "../../../search/hybrid";
 import { cosine, semanticIndex } from "../../../search/semantic-index";
 import type { ChatMessage, Chunk, Note, RelatedNote } from "../types";
 import { tokenize } from "./tokenize";
+import { MAX_CONTEXT_CHARS } from "./rag";
 
 export async function retrieveChunks(
   question: string,
@@ -25,6 +26,92 @@ export async function retrieveChunks(
       revision: (document as Note).revision,
     })),
   };
+}
+
+// Exclude import metadata (in particular local source paths) while retaining
+// offsets in the editor's original Markdown for clickable citations.
+function bodyStart(note: Note) {
+  return /^(?:\uFEFF)?---[ \t]*\r?\n[\s\S]*?\r?\n(?:---|\.\.\.)[ \t]*(?:\r?\n|$)/.exec(note.content)?.[0].length ?? 0;
+}
+
+function bodyChunk(note: Note, from: number, to: number, index: number): Chunk | undefined {
+  const raw = note.content.slice(from, to);
+  const text = raw.trim();
+  if (!text || /^!\[[^\]\n]*\]\([^\n]*\)$/.test(text)) return;
+  const start = from + raw.length - raw.trimStart().length;
+  return { id: note.id + "#" + start, noteId: note.id, text, index, start, end: start + text.length, revision: note.revision };
+}
+
+// MinerU emits captions and tables as separate Markdown paragraphs. A search
+// for "Table 4" can rank only the caption, which contains none of the cells.
+function includeAdjacentTable(note: Note, hit: Chunk, start: number): Chunk {
+  if (!/^(?:#{1,6}\s+)?(?:\*\*)?(?:表格?|table)\s*\d+/i.test(hit.text)) return hit;
+  const before = note.content.slice(Math.max(start, hit.start - 1600), hit.start).trimEnd();
+  const after = note.content.slice(hit.end, hit.end + 1600).trimStart();
+  const boundary = /\r?\n[ \t]*\r?\n/;
+  const prev = before.split(boundary).at(-1) ?? "";
+  const next = after.split(boundary, 1)[0];
+  const isTable = (block: string) => /^\|.+\|[ \t]*\r?\n\|(?:[ \t]*:?-+:?[ \t]*\|){2,}[ \t]*\r?\n\|/.test(block)
+    && !/\bdata:[^\s)>]{128,}/.test(block);
+  if (isTable(prev)) {
+    const from = note.content.lastIndexOf(prev, hit.start - 1);
+    if (from >= start) return bodyChunk(note, from, hit.end, hit.index) ?? hit;
+  }
+  if (isTable(next)) {
+    const to = note.content.indexOf(next, hit.end) + next.length;
+    return bodyChunk(note, hit.start, to, hit.index) ?? hit;
+  }
+  return hit;
+}
+
+// A user selecting a document is already specifying a source, even when the
+// question has no words in common with its text. Keep local search hit-only.
+export async function retrieveModelChunks(
+  question: string, notes: Note[], history: readonly ChatMessage[], signal: AbortSignal,
+): Promise<Chunk[]> {
+  signal.throwIfAborted();
+  const limit = 6;
+  const starts = new Map(notes.map(note => [note.id, bodyStart(note)]));
+  const fits = notes.length <= limit && notes.reduce((sum, note) =>
+    sum + note.content.length - starts.get(note.id)! + note.title.length + 24, 0) <= MAX_CONTEXT_CHARS;
+  if (fits && !notes.some(note => /\bdata:[^\s)>]{128,}/.test(note.content))) {
+    return notes.flatMap((note, i) => bodyChunk(note, starts.get(note.id)!, note.content.length, i) ?? []);
+  }
+
+  const hits = await retrieveConversationChunks(question, notes, history, signal);
+  signal.throwIfAborted();
+  const byId = new Map(notes.map(note => [note.id, note]));
+  const expanded = hits.flatMap(hit => {
+    const note = byId.get(hit.noteId);
+    if (!note) return [];
+    const start = starts.get(note.id)!;
+    const body = bodyChunk(note, Math.max(hit.start, start), hit.end, hit.index);
+    return body ? [includeAdjacentTable(note, body, start)] : [];
+  });
+  const matched = expanded.filter((hit, i) => !expanded.some((other, j) =>
+    hit.noteId === other.noteId && other.start <= hit.start && other.end >= hit.end &&
+    (other.text.length > hit.text.length || j < i)));
+  const chosen = new Map<string, Chunk>();
+  for (const hit of matched) if (!chosen.has(hit.noteId)) chosen.set(hit.noteId, hit);
+  const fallback: Chunk[][] = [];
+  for (const note of notes) {
+    if (chosen.size + fallback.length >= limit) break;
+    if (chosen.has(note.id)) continue;
+    const parts: Chunk[] = [];
+    for (const p of chunkDocument(note)) {
+      const part = bodyChunk(note, Math.max(p.start, starts.get(note.id)!), p.end, parts.length);
+      if (part) parts.push(part);
+      if (parts.length === limit) break;
+    }
+    if (parts.length) fallback.push(parts);
+  }
+  // Give each selected note a place before adding more hits from the same one.
+  const result = [...chosen.values(), ...fallback.map(parts => parts[0])];
+  for (const hit of matched) if (chosen.get(hit.noteId) !== hit) result.push(hit);
+  for (let i = 1; i < limit && result.length < limit; i++) {
+    for (const parts of fallback) if (parts[i]) result.push(parts[i]);
+  }
+  return result.slice(0, limit).map((chunk, index) => ({ ...chunk, index }));
 }
 
 function noteVectors(passages: readonly Passage[]): Float32Array[] {

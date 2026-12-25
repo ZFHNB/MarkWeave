@@ -6,7 +6,7 @@ const executablePath = process.env.MARKWEAVE_CHROME_PATH || "C:/Program Files/Go
 const endpoint = new URL("_mock-ai-chat/v1", baseUrl).href;
 const longModel = `custom/${"very-long-model-name-".repeat(9)}chat`;
 const otherModel = "alternate-chat";
-const question = "How do I resize the chat toolbar?";
+const question = "能看到文档吗？";
 const panel = "#markweave-ai-sidebar";
 const resizer = `${panel} [role="separator"][data-panel="ai"]`;
 const toolbar = `${panel} .ai-chat-toolbar`;
@@ -86,7 +86,8 @@ try {
     localStorage.setItem("markweave-ai-config", JSON.stringify({ providerMode: "custom", endpoint, model: longModel, reasoningEffort: "high" }));
     const content = "# Chat toolbar\n\nDrag the sidebar to resize the chat toolbar. Narrow sidebars place Send on the second row.";
     const doc = { id: "chat-toolbar", title: "Chat toolbar.md", dirty: false, content, savedContent: content, updatedAt: 1 };
-    localStorage.setItem("markweave.workspace.v1", JSON.stringify({ version: 1, activeDocId: doc.id, documents: [doc], savedAt: 1 }));
+    const other = { ...doc, id: "other", title: "Other.md", content: "Not selected.", savedContent: "Not selected." };
+    localStorage.setItem("markweave.workspace.v1", JSON.stringify({ version: 1, activeDocId: doc.id, documents: [doc, other], savedAt: 1 }));
     const fetchOriginal = window.fetch.bind(window);
     window.fetch = (url, options) => {
       if (String(url) === `${endpoint}/models`) {
@@ -105,6 +106,23 @@ try {
   await page.goto(baseUrl);
   await page.click("#btn-ai-assistant");
   await page.waitForSelector(`${input}:enabled`);
+  const selected = () => page.$$eval(".cite-chip", chips => chips.map(el => el.textContent.trim()).sort());
+  await page.waitForSelector(".cite-chip");
+  assert.deepEqual(await selected(), ["Chat toolbar.md"]);
+  const picker = '[aria-controls="cite-picker"]';
+  await page.click(picker);
+  await page.waitForFunction(() => document.querySelectorAll(".cite-option input").length >= 2);
+  const current = () => page.$eval(".cite-option input:checked", el => el.parentElement.textContent);
+  assert.match(await current(), /Chat toolbar.md/);
+  await page.evaluate(() => Array.from(document.querySelectorAll(".cite-option")).find(el => el.textContent.includes("Other.md")).click());
+  assert.deepEqual(await selected(), ["Chat toolbar.md", "Other.md"]);
+  await page.click('[aria-label="不再引用 Other.md"]');
+  assert.deepEqual(await selected(), ["Chat toolbar.md"]);
+  await page.click('[aria-label="不再引用 Chat toolbar.md"]');
+  assert.deepEqual(await selected(), []);
+  await page.click('#cite-picker [role="radio"]');
+  assert.deepEqual(await selected(), ["Chat toolbar.md"]);
+  await page.click(picker);
   await page.type(input, question);
   await page.waitForSelector(`${submit}:enabled`);
 
@@ -138,6 +156,9 @@ try {
   assert.equal(await page.$eval(submit, (button) => button === document.activeElement), true);
   await page.keyboard.press("Enter");
   await page.waitForFunction((model) => window.__chatToolbarRequest?.model === model, {}, otherModel);
+  const context = await page.evaluate(() => window.__chatToolbarRequest.messages.at(-1).content);
+  assert.ok(context.includes(question) && context.includes("Drag the sidebar"));
+  assert.ok(!context.includes("Not selected."));
   await checkLayout(page, 345, 2, true, false);
   await page.click(submit);
   await page.waitForFunction((selector) => window.__chatToolbarRequestAborted && document.querySelector(selector).textContent.trim() === "发送", {}, submit);

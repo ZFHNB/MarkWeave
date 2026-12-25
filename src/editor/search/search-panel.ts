@@ -139,6 +139,7 @@ export class SearchPanel {
   open(replaceMode = false): void {
     this.dom.style.display = "flex";
     this.replaceRow.style.display = replaceMode ? "flex" : "none";
+    this.findInput.focus();
     const selection = this.view.state.selection;
     if (!selection.empty) {
       const text = this.view.state.doc.textBetween(selection.from, selection.to, " ");
@@ -147,7 +148,6 @@ export class SearchPanel {
         this.session.setQuery(text);
       }
     }
-    this.findInput.focus();
     this.findInput.select();
     this.updateCounter();
   }

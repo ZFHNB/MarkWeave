@@ -81,6 +81,8 @@ export function buildExportCss(
     // 编辑器内的自定义节点（任务列表、图表、公式块）在导出时补齐样式
     `
 .md-diagram-preview svg { max-width: 100%; height: auto; }
+.md-mw-canvas-export { margin: 1.2em 0; }
+.md-mw-canvas-export svg { max-width: 100%; height: auto; display: block; }
 .markweave-toc { margin: 0 0 2em; padding: 12px 18px; border-left: 3px solid var(--border-color, #ddd); }
 .markweave-toc ul { list-style: none; margin: 0; padding: 0; }
 .markweave-toc li { margin: 3px 0; }

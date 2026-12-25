@@ -1,0 +1,140 @@
+import { buildTask, planDocument, type Lock, type Result, type Segment } from "./document";
+import { rechecked } from "./validation";
+import { recoverRejected } from "./protocol";
+import type { GlossaryEntry, TermOptions } from "./terms";
+
+export type Scope = "one" | "paper" | "domain";
+export interface Correction extends GlossaryEntry {
+  sense: string;
+  scope: Scope;
+  position?: number;
+  paragraph?: string;
+  context?: string;
+}
+export interface Progress extends Result {
+  source: string;
+  version: string;
+}
+export interface Draft {
+  options: TermOptions;
+  corrections: Correction[];
+  progress: Record<string, Progress>;
+}
+
+export interface Entry { part: Segment; key: string; version: string; priorVersion?: string }
+export const blankDraft = (): Draft => ({ options: {}, corrections: [], progress: {} });
+
+export function readDraft(key: string): Draft {
+  const draft = localRead<Draft>(key, blankDraft());
+  const { tokenStyle, ...options } = draft.options as TermOptions & { tokenStyle?: string };
+  // Older drafts stored a dedicated selector. Explicit CSV entries and corrections take precedence.
+  if ((tokenStyle === "词元" || tokenStyle === "token") && !options.glossary?.some(row =>
+    /^token$/i.test(row.source) && (!row.sense || row.sense === "语言模型"))) {
+    options.glossary = [...(options.glossary ?? []), { source: "token", sense: "语言模型", target: tokenStyle }];
+  }
+  return { ...draft, options };
+}
+
+function matches(rule: Correction, part: Segment, lock: Lock, context: string) {
+  if (rule.source.toLowerCase() !== lock.source.toLowerCase() || rule.sense !== lock.sense) return false;
+  switch (rule.scope) {
+    case "one": return rule.position === part.start + lock.start && part.source === rule.paragraph;
+    case "paper": return true;
+    case "domain": return !!context && rule.context === context;
+  }
+}
+
+export function ruleFor(part: Segment, lock: Lock, target: string, scope: Scope, context = ""): Correction {
+  return { source: lock.source, target: target.trim(), sense: lock.sense, scope,
+    ...(scope === "one" ? { position: part.start + lock.start, paragraph: part.source } : {}),
+    ...(scope === "domain" ? { context: context.trim() } : {}),
+  };
+}
+
+export function prepareReview(source: string, options: TermOptions, rules: Correction[], localHints: string[] = []) {
+  const parts = planDocument(source, options, localHints);
+  const entries: Entry[] = [];
+  const seen = new Map<string, number>();
+  for (const part of parts) {
+    if (!part.task) continue;
+    const context = options.context?.trim() ?? "";
+    for (const lock of part.locks) {
+      if (lock.literal) continue;
+      for (const scope of ["one", "paper", "domain"]) {
+        const rule = rules.findLast(r => r.scope === scope && matches(r, part, lock, context));
+        if (!rule) continue;
+        delete lock.addedByDictionary;
+        lock.target = rule.target;
+        lock.review = false;
+        break;
+      }
+    }
+    const { context: hint, articleType } = part.task;
+    part.task = buildTask(part.source, part.locks, hint, articleType)!;
+    // Duplicate paragraphs have separate progress. Check the actual source before reuse.
+    const order = seen.get(part.source) ?? 0;
+    seen.set(part.source, order + 1);
+    const key = JSON.stringify([order, part.source]);
+    // Keep existing untyped checkpoints usable. A genre change affects even prose without locked terms.
+    const version = JSON.stringify([hint, part.task.terms, part.locks.map(l => !!l.review), ...(articleType ? [articleType] : [])]);
+    const entry: Entry = { part, key, version };
+    // Expanding the built-in dictionary should not resend an unchanged paper.
+    // Reconstruct the precise prior signature, including literal marker numbers.
+    if (part.locks.some(l => l.addedByDictionary)) {
+      const old = part.locks.filter(l => !l.addedByDictionary).map((l, i) => ({ ...l, id: "⟦" + i + "⟧" }));
+      const task = buildTask(part.source, old, hint, articleType);
+      if (task) entry.priorVersion = JSON.stringify([hint, task.terms, old.map(l => !!l.review), ...(articleType ? [articleType] : [])]);
+    }
+    entries.push(entry);
+  }
+  return { parts, entries };
+}
+
+export function resultFor(entry: Entry, progress: Draft["progress"]): Progress | undefined {
+  const result = progress[entry.key];
+  if (entry.priorVersion && result?.version === entry.priorVersion && result.source === entry.part.source &&
+      !result.manual && !result.failed && result.text.trim()) {
+    return { ...result, review: true, issues: ["词库已更新，沿用原有译文，请核对新增术语"] };
+  }
+  const current = result?.source === entry.part.source && (result.manual || entry.version === result.version)
+    ? result : undefined;
+  // Older drafts can have a failed checkpoint for a correctly copied identifier.
+  // Resolve it locally, even offline, without overwriting the stored draft.
+  if (entry.part.task?.verbatim && !current?.manual && (!current || current.failed)) {
+    return remember(entry, { text: entry.part.source, review: false, ...(current?.failed ? { recovered: true } : {}) });
+  }
+  if (current?.failed && current.rejected && !current.manual) {
+    const restored = recoverRejected(entry.part, current);
+    if (restored) return remember(entry,restored);
+    // Old split drafts could contain the untranslated source of a failed
+    // fragment. Never offer that placeholder as a confirmed translation.
+    if (current.fragments && current.suggestion) return { ...current, suggestion: undefined };
+  }
+  if (current?.failed && current.suggestion && !current.manual && !current.fragments && !current.rejected &&
+      rechecked(entry.part, current.suggestion)) {
+    return remember(entry, { text: current.suggestion, review: false, recovered: true });
+  }
+  return current;
+}
+
+export function remember(entry: Entry, result: Result): Progress {
+  return { ...result, source: entry.part.source, version: entry.version };
+}
+
+// Include the specific fragment checks in both the sidebar and the offline
+// checklist. Never copy rejected model text into a Markdown export.
+export function reviewReason(item: Result) {
+  if (item.issues?.length) return item.issues.join("。");
+  if (item.suggestion) return "术语次序有变化，请核对术语、数值和语义";
+  return "没有保存本段的模型返回，无法确定失败原因";
+}
+
+export function localRead<T>(key: string, fallback: T): T {
+  try { return JSON.parse(localStorage.getItem(key) ?? "null") ?? fallback; }
+  catch { return fallback; }
+}
+
+export function localWrite(key: string, value: unknown) {
+  try { localStorage.setItem(key, JSON.stringify(value)); return true; }
+  catch { return false; }
+}

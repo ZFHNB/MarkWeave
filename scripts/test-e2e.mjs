@@ -14,7 +14,8 @@ const artifactsDir = path.resolve(__dirname, "../test-artifacts");
 const e2ePort = process.env.MARKWEAVE_E2E_PORT || "5173";
 const e2eBaseUrl = `http://127.0.0.1:${e2ePort}/`;
 // 每轮使用全新 profile，避免上一轮持久化的 localStorage/工作区影响文档数量等断言。
-const profileDir = fs.mkdtempSync(path.join(os.tmpdir(), "markweave-e2e-"));
+const e2eTmpBase = process.env.MARKWEAVE_TMP_DIR || (fs.existsSync("D:\\caches\\markweave-tests") ? "D:\\caches\\markweave-tests" : os.tmpdir());
+const profileDir = fs.mkdtempSync(path.join(e2eTmpBase, "markweave-e2e-"));
 
 /**
  * 展开「文件」菜单并点击匹配的菜单项。
@@ -30,8 +31,10 @@ async function clickMenuItem(page, label, nextLabelMatch) {
   const labelJson = JSON.stringify(label);
   const firstClicked = await page.evaluate(`
     (() => {
+      // 子菜单项文案可能带「›」箭头（如「导出›」），按前缀匹配更稳健
       const row = Array.from(document.querySelectorAll(".ty-menu-item"))
-        .find((btn) => (btn.textContent || "").trim() === ${labelJson});
+        .find((btn) => (btn.textContent || "").trim() === ${labelJson} ||
+                        (btn.textContent || "").trim().replace(/›\s*$/, "").trim() === ${labelJson});
       if (!row) return false;
       row.click();
       return true;
@@ -196,7 +199,10 @@ async function runTests() {
     const newDocTitle = await page.$eval("#doc-title", (el) => el.textContent?.trim());
     const totalFilesCount = await page.$$eval(".ty-file-item", (els) => els.length);
     const newDocContent = await page.$eval("#write", (el) => el.textContent?.trim() || "");
-    assert("成功创建新文档", totalFilesCount === 4 && newDocTitle?.startsWith("未命名文档"), `当前文档: ${newDocTitle}, 文件总数: ${totalFilesCount}`);
+    // 产品/单元测试统一使用 TEMPORARY_DOCUMENT_TITLE = "新建文档"（见 src/workspace/store.ts），
+    // 早期 E2E 断言停留在旧文案「未命名文档」，此处与产品对齐。doc-title 此时可能带未保存前缀「• 」。
+    const newDocTitleText = (newDocTitle || "").replace(/^•\s*/, "");
+    assert("成功创建新文档", totalFilesCount === 4 && newDocTitleText.startsWith("新建文档"), `当前文档: ${newDocTitle}, 文件总数: ${totalFilesCount}`);
     assert("新建文档内容纯净为空，无需手动删除任何默认字符", newDocContent === "", `实际内容: "${newDocContent}"`);
     await page.screenshot({ path: path.join(artifactsDir, "03-file-switching.png") });
     await page.screenshot({ path: path.join(artifactsDir, "33-clean-empty-new-document.png") });
@@ -330,7 +336,7 @@ async function runTests() {
 
     await page.evaluate((newCode) => {
       const currentMd = window.__MARKWEAVE_EDITOR__.getMarkdown();
-      const replacedMd = currentMd.replace(/```mermaid[\s\S]*?```/, "```mermaid\n" + newCode + "\n```");
+      const replacedMd = currentMd.replace(/^```mermaid[\s\S]*?^```/m, "```mermaid\n" + newCode + "\n```");
       window.__MARKWEAVE_EDITOR__.setMarkdown(replacedMd);
     }, updatedMermaidCode);
 
@@ -351,7 +357,7 @@ async function runTests() {
 
     await page.evaluate((seqCode) => {
       const currentMd = window.__MARKWEAVE_EDITOR__.getMarkdown();
-      const replacedMd = currentMd.replace(/```mermaid[\s\S]*?```/, "```mermaid\n" + seqCode + "\n```");
+      const replacedMd = currentMd.replace(/^```mermaid[\s\S]*?^```/m, "```mermaid\n" + seqCode + "\n```");
       window.__MARKWEAVE_EDITOR__.setMarkdown(replacedMd);
     }, sequenceCode);
 
@@ -368,7 +374,7 @@ async function runTests() {
 
     await page.evaluate((broken) => {
       const currentMd = window.__MARKWEAVE_EDITOR__.getMarkdown();
-      const replacedMd = currentMd.replace(/```mermaid[\s\S]*?```/, "```mermaid\n" + broken + "\n```");
+      const replacedMd = currentMd.replace(/^```mermaid[\s\S]*?^```/m, "```mermaid\n" + broken + "\n```");
       window.__MARKWEAVE_EDITOR__.setMarkdown(replacedMd);
     }, brokenCode);
 
@@ -383,7 +389,7 @@ async function runTests() {
     console.log("\n--- 测试 14: 暗色主题 (Night Theme) 深度自适应 ---");
     await page.evaluate((validCode) => {
       const currentMd = window.__MARKWEAVE_EDITOR__.getMarkdown();
-      const replacedMd = currentMd.replace(/```mermaid[\s\S]*?```/, "```mermaid\n" + validCode + "\n```");
+      const replacedMd = currentMd.replace(/^```mermaid[\s\S]*?^```/m, "```mermaid\n" + validCode + "\n```");
       window.__MARKWEAVE_EDITOR__.setMarkdown(replacedMd);
     }, updatedMermaidCode);
     await new Promise((r) => setTimeout(r, 800));
@@ -713,7 +719,7 @@ async function runTests() {
 
     const mdAfterSwitchToTD = await page.evaluate(() => window.__MARKWEAVE_EDITOR__.getMarkdown());
     assert("切换纵向后自动清除旧方向冲突坐标", !/markweave_positions/.test(mdAfterSwitchToTD));
-    assert("源码成功切换为纵向排布 (TD)", /flowchart\s+TD/i.test(mdAfterSwitchToTD));
+    assert("源码成功切换为纵向排布 (TD)", /(?:graph|flowchart)\s+TD/i.test(mdAfterSwitchToTD));
     await page.screenshot({ path: path.join(artifactsDir, "16-mermaid-direction-td-after-custom.png") });
 
     console.log("\n--- 测试 23: 节点横向位移时起始/目标端点动态自适应选边 ---");
@@ -1309,11 +1315,11 @@ async function runTests() {
     assert("点击工具条按钮不会产生文本选区光标 (Selection 为空)", hasNoSelectionOnButton);
     await page.screenshot({ path: path.join(artifactsDir, "32-buttons-no-cursor-immutable.png") });
 
-    const brainArtifactsDir = "C:\\Users\\27953\\.gemini\\antigravity-cli\\brain\\9b60e45b-628a-4e99-bdb9-3e175a116ca9";
-    if (fs.existsSync(brainArtifactsDir)) {
+    const screenshotDir = process.env.MARKWEAVE_E2E_SCREENSHOT_DIR;
+    if (screenshotDir && fs.existsSync(screenshotDir)) {
       for (const file of fs.readdirSync(artifactsDir)) {
         if (file.endsWith(".png")) {
-          fs.copyFileSync(path.join(artifactsDir, file), path.join(brainArtifactsDir, file));
+          fs.copyFileSync(path.join(artifactsDir, file), path.join(screenshotDir, file));
         }
       }
     }
