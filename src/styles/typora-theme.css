@@ -1242,6 +1242,8 @@ body.theme-night .md-highlight {
 
 .md-inline-math-rendered {
   display: inline-block;
+  box-sizing: border-box;
+  max-width: 100%;
   vertical-align: baseline;
   padding: 0 2px;
   cursor: pointer;
@@ -2985,6 +2987,9 @@ body.theme-night .md-inline-node-input {
 
 /* ================= 数学公式 (KaTeX) ================= */
 .md-math-block-container {
+  box-sizing: border-box;
+  max-width: 100%;
+  min-width: 0;
   margin: 1.2em 0;
   padding: 12px 16px;
   border: 1px solid var(--border-color);
@@ -2996,9 +3001,38 @@ body.theme-night .md-inline-node-input {
 .md-math-preview {
   text-align: center;
   min-height: 32px;
+  max-width: 100%;
+  overflow-x: auto;
+  scrollbar-width: thin;
+  scrollbar-color: var(--mw-muted, #888) transparent;
+  overscroll-behavior-inline: contain;
+}
+
+/* Size long expressions from the left edge of their own scrollport. A
+   centered flex child wider than the viewport loses its leading symbols. */
+:is(.md-math-preview, .math-block) .katex-display {
+  width: max-content;
+  min-width: 100%;
+  margin: .65em 0;
+}
+
+/* KaTeX normally takes the equation number out of flow. Include its width
+   in the scrollable area and keep the original baselines of the math boxes. */
+:is(.md-math-preview, .math-block) .katex-display > .katex > .katex-html:has(> :is(.katex-tag, .tag)) {
   display: flex;
-  align-items: center;
-  justify-content: center;
+  align-items: baseline;
+}
+:is(.md-math-preview, .math-block) .katex-display > .katex > .katex-html:has(> :is(.katex-tag, .tag))::before {
+  content: "";
+  margin-inline-end: auto;
+}
+:is(.md-math-preview, .math-block) .katex-display > .katex > .katex-html > :has(+ :is(.katex-tag, .tag)) {
+  margin-inline-end: auto;
+}
+:is(.md-math-preview, .math-block) .katex-display > .katex > .katex-html > :is(.katex-tag, .tag) {
+  position: static;
+  margin-inline-start: 1.25em;
+  flex: none;
 }
 
 .md-math-placeholder {

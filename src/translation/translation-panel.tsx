@@ -6,9 +6,10 @@ import { parseGlossary } from "./terms";
 import { articleGuides, maxArticleTypeLength } from "./article";
 import { runTranslation, translated, translationDraft, translationOutput, type TranslationPlan } from "./job";
 import { translator, type Connection } from "./client";
+import { translateSegment } from "./protocol";
 import { saveAlignment } from "./edit";
 import {
-  localRead, localWrite, prepareReview, readDraft, remember, resultFor, reviewReason, ruleFor,
+  localRead, localWrite, prepareReview, readDraft, remember, resultFor, retainedEnglish, reviewReason, ruleFor,
   type Correction, type Draft, type Entry, type Progress, type Scope,
 } from "./review";
 
@@ -71,6 +72,7 @@ export function TranslationPanel({ source, storageKey, paperKey, localHints, con
   const [message, setMessage] = useState("");
   const [saveError, setSaveError] = useState(false);
   const [consent, setConsent] = useState(false);
+  const [retainedConsent, setRetainedConsent] = useState(false);
   const [scope, setScope] = useState<Scope>("one");
   const [running, setRunning] = useState(false);
   const controller = useRef<AbortController | null>(null);
@@ -84,6 +86,7 @@ export function TranslationPanel({ source, storageKey, paperKey, localHints, con
   // Rechecking a legacy response can entail splitting a whole paragraph.
   // Resolve each entry just once when the source or progress changes.
   const results = useMemo(() => new Map(entries.map(e => [e,resultFor(e,progress)])), [entries,progress]);
+  const retained = useMemo(() => entries.flatMap(e => retainedEnglish(e, results.get(e))), [entries,results]);
   const result = results.get(current);
   const done = entries.filter(e => {
     const item = results.get(e);
@@ -120,6 +123,7 @@ export function TranslationPanel({ source, storageKey, paperKey, localHints, con
   useEffect(() => () => controller.current?.abort(), []);
   useEffect(() => { setConsent(false); }, [target]);
   useEffect(() => { if (compact) setConsent(false); }, [compact, source]);
+  useEffect(() => { setRetainedConsent(false); }, [target, source, options, corrections, domain, paper, progress]);
 
   function update(next: Draft) {
     setDraft(next);
@@ -190,6 +194,37 @@ export function TranslationPanel({ source, storageKey, paperKey, localHints, con
     }
   }
 
+  async function repairRetained() {
+    if (!retainedConsent || !target || !retained.length || controller.current) return;
+    const stop = new AbortController();
+    controller.current = stop;
+    const cancel = AbortSignal.any([signal, stop.signal]);
+    setRunning(true);
+    onBusy(true);
+    let count = 0;
+    const saved = { ...progress };
+    try {
+      const request = await translator(connection, meter);
+      // Right-to-left offsets keep earlier spans valid after each change.
+      for (const { entry, piece, offset } of retained) {
+        const prior = saved[entry.key];
+        if (prior.text.slice(offset, offset + piece.source.length) !== piece.source) continue;
+        const next = await translateSegment(piece, request, cancel);
+        cancel.throwIfAborted();
+        if (next.failed || !next.text.trim() || next.text === piece.source) continue;
+        const text = prior.text.slice(0, offset) + next.text + prior.text.slice(offset + piece.source.length);
+        saved[entry.key] = { ...prior, text, review: prior.review || next.review };
+        update({ ...draft, progress: { ...saved } });
+        count++;
+      }
+      setMessage("已补译 " + count + " 处。未通过校验的原句保持不变。");
+    } catch (error) {
+      if (!signal.aborted) setMessage(cancel.aborted ? "已暂停补译。" : error instanceof Error ? error.message : "补译已暂停。");
+    } finally {
+      controller.current = null;
+      if (!signal.aborted) { setRunning(false); setRetainedConsent(false); onBusy(false); }
+    }
+  }
   function edit(entry: Entry, text: string) {
     const result = remember(entry, { text, manual: true, review: false });
     update({ ...draft, progress: { ...progress, [entry.key]: result } });
@@ -310,6 +345,19 @@ export function TranslationPanel({ source, storageKey, paperKey, localHints, con
           </label>)}</div>
       </fieldset>}
       </>}
+      {retained.length > 0 && <details className="mw-lit-failed">
+        <summary>已确认的段落中保留了 {retained.length} 处英文原句，可选补译</summary>
+        {retained.map(({ entry, piece }) => <small key={entry.key + piece.start}>
+          第 {entries.indexOf(entry) + 1} 段　{piece.source.slice(0, 90)}{piece.source.length > 90 ? "…" : ""}
+        </small>)}
+        {target && <label className="mw-lit-check">
+          <input type="checkbox" checked={retainedConsent} disabled={running}
+            onChange={e => setRetainedConsent(e.target.checked)} />
+          同意将上述原句、文章类型、专业方向和匹配术语发送至 {target}。可能产生费用。只替换通过校验的原句，保留其他校订。
+        </label>}
+        <button type="button" className="ty-btn" disabled={running || !target || !retainedConsent}
+          onClick={() => void repairRetained()}>补译保留的英文</button>
+      </details>}
       {recovered > 0 && <small>本机复检通过 {recovered} 段，已计入完成进度，无需再次送译。</small>}
       {partial.length > 0 && !running && <small>有 {partial.length} 段尚未译完。续译时会跳过已保存的片段。</small>}
       {compact && notices.map(entry => <small key={entry.key} className="mw-lit-review">

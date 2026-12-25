@@ -14,6 +14,9 @@ export class MathBlockView implements NodeView {
   private editorEl: HTMLElement;
   private textarea: HTMLTextAreaElement;
   private isEditing: boolean = false;
+  private resize?: ResizeObserver;
+  private lastWidth = -1;
+  private fitFrame?: number;
 
   constructor(node: PMNode, view: EditorView, getPos: () => number | undefined) {
     this.node = node;
@@ -65,6 +68,42 @@ export class MathBlockView implements NodeView {
 
     const initialFormula = node.attrs.formula || this.textarea.value;
     this.renderKaTeX(initialFormula);
+    if (typeof ResizeObserver !== "undefined") {
+      // A zoom change also changes the preview height. Defer writes until
+      // after the observation cycle and ignore height-only notifications.
+      this.resize = new ResizeObserver(() => {
+        if (this.fitFrame !== undefined || this.previewEl.clientWidth === this.lastWidth) return;
+        this.fitFrame = requestAnimationFrame(() => {
+          this.fitFrame = undefined;
+          this.fitFormula();
+        });
+      });
+      this.resize.observe(this.previewEl);
+    }
+  }
+
+  private fitFormula() {
+    const display = this.previewEl.querySelector<HTMLElement>(":scope > .katex-display");
+    const width = this.previewEl.clientWidth;
+    if (!display || !width || this.lastWidth === width) return;
+    this.lastWidth = width;
+    display.style.zoom = "";
+    const natural = display.scrollWidth;
+    // Keep large equations legible. Beyond this point the preview itself
+    // scrolls, without widening the page or overlapping the equation tag.
+    if (natural > width) display.style.zoom = String(Math.max(0.75, (width - 2) / natural));
+    if (document.fonts?.status === "loading") {
+      void document.fonts.ready.then(() => {
+        if (!display.isConnected) return;
+        this.lastWidth = -1;
+        this.fitFormula();
+      });
+    }
+  }
+
+  destroy() {
+    this.resize?.disconnect();
+    if (this.fitFrame !== undefined) cancelAnimationFrame(this.fitFrame);
   }
 
   private startEditing() {
@@ -99,6 +138,8 @@ export class MathBlockView implements NodeView {
         throwOnError: true,
       });
       this.previewEl.classList.remove("is-error");
+      this.lastWidth = -1;
+      if (this.previewEl.isConnected) this.fitFormula();
     } catch (err: unknown) {
       const reason = formatKatexErrorMessage(err);
       const rendered = katex.renderToString(formula, {

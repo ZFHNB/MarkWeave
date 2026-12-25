@@ -21,10 +21,11 @@ function makeNoteView(markdown = "") {
   document.body.append(controls, mountEl, preview);
   const editor = new MarkWeaveEditor({ mountEl, initialMarkdown: markdown });
   const onModeChange = vi.fn((show: boolean) => { mountEl.hidden = show; });
-  const view = new NoteView({ controls, preview, getEditor: () => editor, onModeChange });
+  const onLiterature = vi.fn();
+  const view = new NoteView({ controls, preview, getEditor: () => editor, onModeChange, onLiterature });
   view.setDocument("note", null);
   const button = (label: string) => controls.querySelector<HTMLButtonElement>(`[aria-label="${label}"]`)!;
-  return { controls, preview, mountEl, editor, onModeChange, view, button };
+  return { controls, preview, mountEl, editor, onModeChange, view, button, onLiterature };
 }
 
 describe("imported original preview", () => {
@@ -75,6 +76,27 @@ describe("imported original preview", () => {
 });
 
 describe("note formatting toolbar", () => {
+  it("opens literature tools directly and keeps the bilingual action in the PDF preview", () => {
+    const { controls, button, editor, view, onLiterature } = makeNoteView("A research note");
+    const translate = button("文献翻译与术语校对");
+    expect(translate.dispatchEvent(new MouseEvent("mousedown", { cancelable: true }))).toBe(false);
+    translate.click();
+    button("PDF 解析").click();
+    button("网页剪藏").click();
+    view.setDocument("paper", desktopOriginalPreview("D:/paper.pdf", { statFile: async () => null } as unknown as MarkWeaveDesktopAPI));
+    button("原文预览").click();
+    const exportButton = button("双语 PDF 对照与导出");
+    expect(exportButton.textContent).toContain("导出");
+    expect(exportButton.closest("[hidden]")).toBeNull();
+    exportButton.click();
+    expect(onLiterature.mock.calls).toEqual([["translate"], ["pdf"], ["clip"], ["bilingual"]]);
+    view.setDocument(null, null);
+    expect(controls.hidden).toBe(true);
+    exportButton.click();
+    expect(onLiterature).toHaveBeenCalledTimes(4);
+    editor.destroy();
+  });
+
   it("formats the selected content with the standard editor commands", () => {
     const { controls, button, editor } = makeNoteView("格式文本");
     editor.runCommand((state, dispatch) => {

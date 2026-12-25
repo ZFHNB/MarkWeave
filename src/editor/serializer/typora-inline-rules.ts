@@ -106,6 +106,13 @@ function delimitedInlineRule(
   };
 }
 
+function nextDollar(src: string, from: number, max: number) {
+  for (let i = from; i < max && src[i] !== "\n"; i++) {
+    if (src[i] === "$" && !isEscaped(src, i)) return i;
+  }
+  return -1;
+}
+
 function inlineMathRule(state: any, silent: boolean): boolean {
   const start = state.pos;
   const max = state.posMax;
@@ -118,16 +125,16 @@ function inlineMathRule(state: any, silent: boolean): boolean {
   // Pandoc/GFM 规范：开启 `$` 后紧跟空白视为普通字符
   if (/\s/.test(src[start + 1] || "")) return false;
 
-  let end = -1;
-  for (let i = start + 1; i < max; i++) {
-    if (src[i] === "\n") break;
-    if (src[i] === "$" && !isEscaped(src, i)) {
-      if (src[i + 1] === "$") continue;
-      end = i;
-      break;
-    }
-  }
+  const end = nextDollar(src, start + 1, max);
   if (end === -1) return false;
+  // A translator may remove the space between $a$ and $b$. Never consume
+  // the second opener as part of the first TeX expression. A bare $$ or
+  // an unfinished second expression is not evidence of adjacent math.
+  if (src[end + 1] === "$") {
+    const close = nextDollar(src, end + 2, max);
+    if (close <= end + 2 || /\s/.test(src[end + 2]) || /\s/.test(src[close - 1]) ||
+        /^\d/.test(src[close + 1] ?? "")) return false;
+  }
 
   const formula = src.slice(start + 1, end);
   if (!formula.trim() || /^\s/.test(formula) || /\s$/.test(formula)) return false;
@@ -135,6 +142,11 @@ function inlineMathRule(state: any, silent: boolean): boolean {
   if (/^\d/.test(src[end + 1] || "")) return false;
 
   if (!silent) {
+    // ProseMirror merges consecutive identical marks into one text node.
+    const prev = state.tokens.at(-1);
+    if (src[start - 1] === "$" && prev?.type === "inline_math" && prev.content === formula) {
+      state.push("text", "", 0).content = " ";
+    }
     const token = state.push("inline_math", "span", 0);
     token.markup = "$";
     token.content = formula;

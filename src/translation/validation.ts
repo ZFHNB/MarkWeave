@@ -2,9 +2,36 @@ import type { Lock, Segment, Task } from "./document.ts";
 import { checkMeaning } from "./quality.ts";
 
 export const marker = /⟦\d+⟧/g;
+
+// Compare ordinary prose against the masked source. A lone Chinese prefix
+// must not turn a copied sentence into a successful translation. Keep
+// acronyms, names, protected spans and short technical phrases intact.
+export function copiedEnglish(task: Task | undefined, text: string): boolean {
+  if (!task || task.verbatim || !/[a-z]{2,}\s+[a-z]{2,}/.test(text)) return false;
+  const source = task.text.replace(/\s+/g, " ").toLowerCase();
+  for (const run of text.matchAll(/\b[A-Za-z]+(?:[-'][A-Za-z]+)*(?:\s+[A-Za-z]+(?:[-'][A-Za-z]+)*){5,}\b/g)) {
+    const words = run[0].split(/\s+/);
+    for (let i = 0; i + 6 <= words.length; i++) {
+      const phrase = words.slice(i, i + 6);
+      if (phrase.filter(word => /^[a-z]{2}/.test(word)).length >= 4 &&
+          source.includes(phrase.join(" ").toLowerCase())) return true;
+    }
+  }
+  return false;
+}
+
+export const copiedEnglishIssue = "译文中仍有未翻译的英文原句";
 const between = (text: string, a: string, b: string) => text.slice(text.indexOf(a) + a.length, text.indexOf(b)).trim();
 const before = (text: string, id: string) => text.slice(Math.max(0, text.indexOf(id) - 28), text.indexOf(id)).trim();
 const after = (text: string, id: string) => text.slice(text.indexOf(id) + id.length).trimStart();
+
+// In a list of baselines, "by X in Y of the time" can inherit "more"
+// from the first comparison. Do not apply this to an isolated "by X".
+function continuedGain(en: string, id: string) {
+  const prefix = en.slice(0, en.indexOf(id)).split(/[.!?;]/).at(-1)!;
+  return /\bby\s*$/i.test(prefix) &&
+    /⟦\d+⟧\s+more\b[^⟦]{1,95}\bin\s+⟦\d+⟧\s+of the time\b/i.test(prefix);
+}
 
 // A results sentence can put the problem dimensions first in Chinese and
 // then give the time share before the gain for each baseline. Verify whole
@@ -80,8 +107,9 @@ function sameRelation(task: Task, zh: string, ids: string[], actual: string[]) {
       && /^[^。，；！？]{0,16}(?:多(?:完成|分配|执行|处理)?|增加|提高|提升|高出)(?:了|约|近)*$/.test(target)
       && !/(?:少|减少|降低|缩短|不|未)/.test(target);
     // "X% more ... in Y% of the time" → "用 Y% 的时间多完成 X%".
-    const timeFirst = number(a) && number(b) && /^more\b[^;.!?]{0,95}\bin$/i.test(source)
-      && /^of the time\b/i.test(after(en,b)) && /(?:用|耗时为|花费|用时为)$/.test(before(zh,b))
+    const timeFirst = number(a) && number(b) &&
+      (/^more\b[^;.!?]{0,95}\bin$/i.test(source) || (/^in$/i.test(source) && continuedGain(en, a)))
+      && /^of the time\b/i.test(after(en,b)) && /(?:用|耗时为|花费|用时为)(?:其)?$/.test(before(zh,b))
       && /^(?:的)?时间[^。；！？]{0,30}(?:多|增加|提高|提升)[^。，；！？]{0,8}$/.test(target)
       && !/(?:减少|降低|更少|缩短|时间.*时间)/.test(target);
     // A locked "OK" may follow the action it qualifies.
@@ -102,7 +130,8 @@ export function integrityIssue(task: Task, output: string, forReview = false): s
   if (ids.length !== actual.length) return "保护标记数量不符，原文 " + ids.length + " 个，译文 " + actual.length + " 个";
   if (new Set(actual).size !== ids.length || actual.some(id => !ids.includes(id))) return "保护标记重复或编号不符";
   // Identical marker order alone does not guarantee identical quantities.
-  for (const [,count,time] of task.text.matchAll(/(⟦\d+⟧)\s+(?:more|better)\b[^;.!?]{0,105}?\bin\s+(⟦\d+⟧)\s+(?:of\s+)?the time\b/gi)) {
+  for (const [,count,time] of task.text.matchAll(/(⟦\d+⟧)\s+(?:(?:more|better)\b[^;.!?]{0,105}?\b)?in\s+(⟦\d+⟧)\s+(?:of\s+)?the time\b/gi)) {
+    if (!/^(?:more|better)\b/i.test(after(task.text, count)) && !continuedGain(task.text, count)) continue;
     if (task.quantities?.includes(count) && task.quantities.includes(time) &&
         (/^(?:的)?(?:耗时|时间)/.test(after(output,count)) || /(?:耗时|用时|花费|仅用)(?:为|了)?$/.test(before(output,count)))) {
       return "数量与耗时的对应关系可能颠倒";
@@ -129,6 +158,7 @@ export function integrityIssue(task: Task, output: string, forReview = false): s
   if (/[⟦⟧\r\n\x60<>|]|\]\s*\(|!\[|(?:file|https?|data):|^\s*(?:#{1,6}\s|---)/i.test(prose)) return "译文含额外格式、链接或损坏的保护标记";
   if ((prose.match(/\d+/g) ?? []).join(",") !== (task.text.replace(marker, "").match(/\d+/g) ?? []).join(",")) return "新增、遗漏或改动了数字和编号";
   if (/[a-z]{3,}/i.test(task.text.replace(marker, "")) && !/[\p{Script=Han}]/u.test(prose)) return "未检测到中文译文";
+  if (copiedEnglish(task, output)) return copiedEnglishIssue;
 }
 
 export function validTranslation(task: Task, output: string): boolean {

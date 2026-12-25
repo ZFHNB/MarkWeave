@@ -1042,6 +1042,7 @@ if (!currentDoc.dirty) recordEditorBaseline(currentDoc, editor.getMarkdown());
 const noteViewControls = document.getElementById("note-view-controls")!;
 noteView = new NoteView({
   controls: noteViewControls,
+  onLiterature: tab => void openLiteratureTools(tab),
   preview: document.getElementById("original-preview")!,
   getEditor: () => editor,
   onModeChange: (preview, focus) => {
@@ -8126,7 +8127,7 @@ function literatureInput(pane: PaneId, withSelection: boolean): LiteratureInput 
 
 async function openLiteratureTools(tab: "translate" | "clip" | "pdf" | "service" | "bilingual" | "batch" = "translate", pane: PaneId = isSourceMode ? "primary" : activePane, onClose?: () => void) {
   if ((tab === "translate" || tab === "batch") && translationStatus.busy) return toast("请先在状态栏完成或结束当前翻译。", "info");
-  const input = literatureInput(pane, true);
+  const input = literatureInput(pane, tab === "translate");
   if (!input) return;
   const { openLiterature } = await import("./translation/dialog");
   openLiterature({ ...input, tab, onClose });

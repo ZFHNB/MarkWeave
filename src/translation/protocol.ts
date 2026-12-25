@@ -1,6 +1,6 @@
 import type { Result, Segment, Task } from "./document.ts";
 import { checkMeaning } from "./quality.ts";
-import { marker, integrityIssue, validTranslation } from "./validation.ts";
+import { copiedEnglish, marker, integrityIssue, validTranslation } from "./validation.ts";
 import { splitRequests } from "./fragments.ts";
 import { parseRetry, retrySlots, slotInstruction } from "./retry-slots.ts";
 export { validTranslation };
@@ -24,6 +24,8 @@ export function translationMessages(task: Task, retry: boolean, batch?: Task[]) 
     (batch ?? [task]).some(t => t.multipliers?.length)
       ? "multipliers 是已经包含乘号的倍数标记。特别注意，reduces latency by 后面接倍数时译为“加速比为”再接标记，吞吐量达到的倍数用“达到基线的”再接标记。禁止在这些标记前写降低、缩短或减少，禁止在其后重复写倍或乘号。" : "",
     "不得增删事实、数值和单位。勿凭空补全不确定的缩写。terms 标明各标记在此处的含义和最终译法。",
+    "逐句译完，检查段尾是否漏译。允许保留专名和缩写，禁止整句照抄英文。多组比较请分别写成短句，先写各组增幅，再写该组耗时。",
+    "多智能体任务分配或机器人调度中的 agent 指智能体。应区分智能体、任务和目标。",
     "若为表头、跨页残句或独立分句，只译给出的内容。quantities 标记数值，请逐项核对对应的对象、比较基线和耗时。",
     "英文拼写的数词请译成汉字（例如 eight 译为八），不要改写为阿拉伯数字。设备编号和含数字的标识符照录，保持原有次序。",
     slots ? slotInstruction : "保持 ⟦数字⟧ 标记原样、同序、各一次。它们稍后在本地还原，不要写出标记代表的文字。",
@@ -66,7 +68,16 @@ export function needsModel(task: Task) {
 function restoreText(part: Segment, text: string) {
   return text.replace(marker, (id, offset: number) => {
     const { target, literal } = part.locks[Number(id.slice(1, -1))];
-    if (literal) return target;
+    if (literal) {
+      // Restore a boundary between neighboring inline formulas even when
+      // the model removed all whitespace between the protected markers.
+      if (/^\$[^$\n]+\$$/.test(target)) {
+        const next = text.slice(offset + id.length).match(/^⟦(\d+)⟧/);
+        const lock = next && part.locks[Number(next[1])];
+        if (lock?.literal && /^\$[^$\n]+\$$/.test(lock.target)) return target + " ";
+      }
+      return target;
+    }
     const left = /^[a-z]/i.test(target) && /\p{Script=Han}/u.test(text[offset - 1] ?? "");
     const right = /[a-z]$/i.test(target) && /\p{Script=Han}/u.test(text[offset + id.length] ?? "");
     return (left ? " " : "") + target + (right ? " " : "");
@@ -92,7 +103,7 @@ export function recoverRejected(part: Segment, saved: Result): Result | undefine
     text += part.source.slice(offset,start);
     offset = start + piece.source.length;
     if (cached) {
-      if (cached.source !== piece.source || !cached.text.trim()) return;
+      if (cached.source !== piece.source || !cached.text.trim() || copiedEnglish(piece.task, cached.text)) return;
       text += cached.text;
       review ||= cached.review;
       continue;
@@ -172,7 +183,7 @@ export async function translateSegment(part: Segment, request: Translate, signal
     signal.throwIfAborted();
     const start = piece.start - part.start;
     const cached = previous?.fragments?.[start];
-    const reusable = cached?.source === piece.source;
+    const reusable = cached?.source === piece.source && !!cached.text.trim() && !copiedEnglish(piece.task, cached.text);
     const result: Result = reusable ? cached : await translateOne(piece,request,signal);
     signal.throwIfAborted();
     text += part.source.slice(offset,start);

@@ -14,6 +14,7 @@ interface NoteViewOptions {
   preview: HTMLElement;
   getEditor: () => MarkWeaveEditor | null;
   onModeChange: (preview: boolean, focus: boolean) => void;
+  onLiterature?: (tab: "translate" | "bilingual" | "pdf" | "clip") => void;
 }
 
 function findAncestor(pos: ResolvedPos, type: NodeType): number {
@@ -131,6 +132,30 @@ export class NoteView {
     this.addFormat("编号列表", "ListOrdered", toggleList(schema.nodes.ordered_list), (state) => Boolean(findAncestor(state.selection.$from, schema.nodes.ordered_list)));
 
     controls.append(this.modes, this.formats);
+    const open = options.onLiterature;
+    if (open) {
+      const actions = document.createElement("div");
+      actions.className = "mw-note-literature";
+      actions.setAttribute("role", "group");
+      actions.setAttribute("aria-label", "文献工具");
+      for (const [tab, label, caption, icon] of [
+        ["translate", "文献翻译与术语校对", "翻译", "Languages"],
+        ["bilingual", "双语 PDF 对照与导出", "双语 PDF 对照与导出", "BookOpen"],
+        ["pdf", "PDF 解析", "解析 PDF", "FileScan"],
+        ["clip", "网页剪藏", "剪藏", "Globe"],
+      ] as const) {
+        const button = makeButton(label, icon);
+        button.dataset.literature = tab;
+        const text = document.createElement("span");
+        text.textContent = caption;
+        button.append(text);
+        // Keep a text selection in the active pane until the dialog captures it.
+        button.addEventListener("mousedown", event => event.preventDefault());
+        button.addEventListener("click", () => { if (this.key) open(tab); });
+        actions.append(button);
+      }
+      controls.append(actions);
+    }
     this.updateControls();
   }
 

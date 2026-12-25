@@ -79,6 +79,7 @@ const SEEDED_KEY = "markweave_web_seeded";
 let editor: MarkWeaveEditor | null = null;
 const noteView = new NoteView({
   controls: document.getElementById("note-view-controls")!,
+  onLiterature: tab => void literature(tab),
   preview: document.getElementById("original-preview")!,
   getEditor: () => editor,
   onModeChange: (preview, focus) => {
@@ -248,8 +249,10 @@ function literatureInput(): import("../src/translation/dialog").LiteratureInput 
   };
 }
 
-async function literature() {
+async function literature(tab?: import("../src/translation/dialog").LiteratureInput["tab"]) {
   const input = literatureInput();
+  if (tab) input.tab = tab;
+  if (input.tab !== "translate") input.selection = undefined;
   const { openLiterature } = await import("../src/translation/dialog");
   openLiterature(input);
 }

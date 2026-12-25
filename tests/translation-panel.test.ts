@@ -88,6 +88,32 @@ it("displays a pause as resumable work, separate from a validation failure", asy
   expect(translator).not.toHaveBeenCalled();
 });
 
+it("repairs exact retained sentences only after opt-in, keeping the surrounding edits and failed results", async () => {
+  const first = "We test task scheduling under different constraints. ".repeat(12);
+  const tail = "Our approach generates more valid schedules than earlier methods. ".repeat(5).trim();
+  const other = "Another method produces fewer plans under the same time constraints.";
+  const source = first + tail + "\n\n" + other;
+  const [mixed, kept] = prepareReview(source, {}, []).entries;
+  const draft = blankDraft();
+  draft.progress[mixed.key] = remember(mixed, { text: "保留我的校订。 " + tail, manual:true, review:false });
+  draft.progress[kept.key] = remember(kept, { text: other, manual:true, review:false });
+  const translated = "本方法比以前的方法生成了更多有效的调度方案。".repeat(5);
+  const request = vi.fn().mockResolvedValueOnce(translated).mockResolvedValue(other);
+  vi.mocked(translator).mockResolvedValueOnce(request);
+  const download = show(source, draft, true, "test model");
+  const action = button("补译保留的英文");
+  expect(action.disabled).toBe(true);
+  expect(host.textContent).toContain("保留了 2 处英文原句");
+  expect(translator).not.toHaveBeenCalled();
+  flushSync(() => host.querySelector<HTMLInputElement>("details input[type=checkbox]")!.click());
+  flushSync(() => action.click());
+  await vi.waitFor(() => expect(host.textContent).toContain("已补译 1 处"));
+  expect(request.mock.calls.map(([task]) => task.text)).toEqual([tail, other, other]);
+  button("下载 Markdown").click();
+  expect(download.mock.calls[0][0]).toBe("保留我的校订。 " + translated + "\n\n" + other);
+  expect(button("补译保留的英文").disabled).toBe(true);
+});
+
 it("fills six outstanding paragraphs in one consented action without opening the manual editor", async () => {
   const source = ["Confirmed.", "Already done.", ...Array(6).fill("More evidence is required.")].join("\n\n");
   const review = prepareReview(source, {}, []);

@@ -1,13 +1,14 @@
 import {
   Bold, ChevronsDownUp, ChevronsUpDown, Code, createElement, Files, FileText,
   FolderPlus, Italic, Link2, List, ListOrdered, ListTree, Pencil, Plus, Quote,
-  Sparkles, Strikethrough, Trash2, X, Workflow, Type, Palette, HardDrive, Info, type IconNode,
+  Sparkles, Strikethrough, Trash2, X, Workflow, Type, Palette, HardDrive, Info, Languages,
+  BookOpen, Globe, FileScan, type IconNode,
 } from "lucide";
 
 const icons = {
   Bold, ChevronsDownUp, ChevronsUpDown, Code, Files, FileText, FolderPlus,
   Italic, Link2, List, ListOrdered, ListTree, Pencil, Plus, Quote, Sparkles,
-  Strikethrough, Trash2, X, Workflow, Type, Palette, HardDrive, Info,
+  Strikethrough, Trash2, X, Workflow, Type, Palette, HardDrive, Info, Languages, BookOpen, Globe, FileScan,
 } satisfies Record<string, IconNode>;
 
 export type WorkspaceIcon = keyof typeof icons;

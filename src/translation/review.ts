@@ -1,5 +1,6 @@
 import { buildTask, planDocument, type Lock, type Result, type Segment } from "./document";
-import { rechecked } from "./validation";
+import { copiedEnglish, copiedEnglishIssue, rechecked } from "./validation";
+import { splitRequests } from "./fragments";
 import { recoverRejected } from "./protocol";
 import type { GlossaryEntry, TermOptions } from "./terms";
 
@@ -92,6 +93,17 @@ export function prepareReview(source: string, options: TermOptions, rules: Corre
 
 export function resultFor(entry: Entry, progress: Draft["progress"]): Progress | undefined {
   const result = progress[entry.key];
+  // Old machine checkpoints could pass the Chinese-character check while
+  // retaining a whole English sentence. Never reset a user's own edits.
+  if (result && !result.failed && !result.manual && result.source === entry.part.source &&
+      (entry.version === result.version || entry.priorVersion === result.version) &&
+      copiedEnglish(entry.part.task, result.text)) {
+    // Table reconstruction can intentionally retain broken OCR rows.
+    const pieces = splitRequests(entry.part);
+    if (!pieces?.some(p => p.preservedRow) || pieces.some(p => copiedEnglish(p.task, result.text))) {
+      return { ...result, failed: true, review: true, issues: [copiedEnglishIssue] };
+    }
+  }
   if (entry.priorVersion && result?.version === entry.priorVersion && result.source === entry.part.source &&
       !result.manual && !result.failed && result.text.trim()) {
     return { ...result, review: true, issues: ["词库已更新，沿用原有译文，请核对新增术语"] };
@@ -115,6 +127,21 @@ export function resultFor(entry: Entry, progress: Draft["progress"]): Progress |
     return remember(entry, { text: current.suggestion, review: false, recovered: true });
   }
   return current;
+}
+
+// An older confirmation can contain a mix of hand-edited Chinese and a
+// failed fragment. Only offer a replacement for an exact, unique original
+// span, using its existing protected task. Never send the surrounding edit.
+export function retainedEnglish(entry: Entry, result?: Progress) {
+  if (!result?.manual || result.failed || !copiedEnglish(entry.part.task, result.text)) return [];
+  const pieces = splitRequests(entry.part) ?? [entry.part];
+  return pieces.flatMap(piece => {
+    if (!copiedEnglish(piece.task, piece.source)) return [];
+    const offset = result.text.indexOf(piece.source);
+    if (offset < 0 || offset !== result.text.lastIndexOf(piece.source) ||
+        entry.part.source.indexOf(piece.source) !== entry.part.source.lastIndexOf(piece.source)) return [];
+    return [{ entry, piece, offset }];
+  }).sort((a, b) => b.offset - a.offset);
 }
 
 export function remember(entry: Entry, result: Result): Progress {
