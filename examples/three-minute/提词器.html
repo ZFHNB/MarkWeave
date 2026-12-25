@@ -1,0 +1,97 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>MarkWeave · 三分钟演示提词器</title>
+<style>
+*{box-sizing:border-box}
+:root{color-scheme:dark;--line:#2a424a;--muted:#a2b9ba;--light:#ebf3ef;--accent:#81dfc1}
+body{margin:0;background:#0b1a21;color:var(--light);font:16px/1.6 "Segoe UI","Microsoft YaHei",sans-serif}
+main{max-width:1080px;margin:auto;padding:clamp(18px,4vw,52px)}
+header,.bar,footer,nav button{display:flex;align-items:center;gap:12px}
+header,.bar,footer{justify-content:space-between;flex-wrap:wrap}
+header{border-bottom:1px solid var(--line);padding-bottom:16px}
+header b{font-size:19px;letter-spacing:-.5px} header span,small,.time,footer{color:var(--muted)}
+.bar{margin:30px 0 18px}#remaining{font:600 clamp(65px,10vw,120px)/1 "Segoe UI",sans-serif;letter-spacing:-.05em;font-variant-numeric:tabular-nums}
+#label{color:var(--accent);font-weight:600;font-size:15px;letter-spacing:.08em}
+.track{background:#27414a;height:6px;border-radius:4px;overflow:hidden}
+#progress{height:100%;background:var(--accent);width:0}
+article{display:grid;grid-template-columns:1fr minmax(220px,30%);gap:5%;padding:34px 0}
+h1{font-size:clamp(26px,3.6vw,43px);letter-spacing:-.03em;line-height:1.3;margin:6px 0 18px}
+#action{margin:0;font-size:clamp(17px,2vw,21px);color:var(--accent)}
+blockquote{font-size:clamp(20px,2.3vw,28px);line-height:1.65;margin:26px 0 0}
+button{border:1px solid var(--line);background:transparent;color:inherit;padding:9px 17px;border-radius:8px;cursor:pointer;font:inherit}
+button:focus-visible{outline:3px solid var(--accent);outline-offset:3px}
+button:hover{background:#243b44} #go{background:var(--accent);color:#0a2826;font-weight:bold;border-color:transparent;min-width:115px}
+nav{border-left:1px solid var(--line);padding-left:20px}
+nav button{width:100%;border:0;padding:8px 10px;text-align:left;font-size:15px}
+nav button[aria-current=true]{background:#203d40;color:var(--accent)}
+.time{font-variant-numeric:tabular-nums;font-size:14px}
+footer{border-top:1px solid var(--line);padding-top:16px;font-size:14px}
+body.buffer{--accent:#ffc57c}
+@media(max-width:740px){article{grid-template-columns:1fr;gap:24px;padding:24px 0}nav{padding:10px 0 0;border:0;border-top:1px solid var(--line)}nav button{display:inline-flex;width:auto} .bar{margin-top:16px}}
+</style>
+</head>
+<body>
+<main>
+<header><b>MarkWeave</b><span>多走 4 米，为什么少等 40%？</span></header>
+<div class="bar">
+  <div><div id="remaining" role="timer">03:00</div><small id="label">准备开始</small></div>
+  <div><button id="reset">复位</button> <button id="go">开始演示</button></div>
+</div>
+<div class="track"><div id="progress"></div></div>
+<article>
+  <section aria-live="polite"><small id="where"></small><h1 id="title"></h1><p id="action"></p><blockquote id="line"></blockquote></section>
+  <nav aria-label="选择排练起点"></nav>
+</article>
+<footer><span>空格开始或暂停　·　点选时间跳转</span><span id="next"></span></footer>
+</main>
+<script>
+const steps = [
+  [0,"开场提问","02　双语 PDF","指向第一页的 40%。","每单多走 4 米，排队时间却少了 40%。这就意味着配送快了 40% 吗？"],
+  [15,"双语对照","02　双语 PDF","悬停 Less time in line 下的段落 → 单栏对照 → Ctrl+F 搜“电量消耗”。","这份双栏样稿配好了译文。用中文也能查到英文原句。看最后一段，作者没测全程耗时和耗电。"],
+  [47,"回到证据","01　研究笔记","关闭对照窗口，悬停表 1 的编号。点击公式（1）的编号，再按 Alt+← 返回。","公式的分母是 30 秒，也就是原先的等待时间。因此，40% 只描述路口等待。"],
+  [73,"写下判断","01　研究笔记","在问题下补一句，选中“12 秒”加粗，再悬停文献编号 [1]。","排队少了 12 秒，全程快了多少仍待测。结论、限制和出处都在同一份 Markdown 笔记里。"],
+  [98,"可编辑图形","03　调度设计","拖动 Mermaid 的“绕行四米”。下滚到 UML，点编辑图形，移动调度器后撤销。","流程图讲什么时候绕行，组件图讲谁来决定。看，移动调度器，连线也跟着走。"],
+  [125,"手写批注","04　路线批注","点顶栏正文绘图，圈出橙色路口，按 Esc 退出。","下次实验，把计时点加在这里。批注跟随文档保存，路线和文字也能单独编辑。"],
+  [145,"导出并收尾","01　研究笔记","切回 01 → 文件 → 导出 → HTML。","从读论文到核对数字、画图、写报告，最后导出一份离线可读的网页。少等 40%，全程耗时还得测。"],
+  [165,"时间缓冲","结束演示","展示已导出的页面，或直接结束。","谢谢大家。"]
+];
+const el=id=>document.getElementById(id);
+const fmt=s=>String(Math.floor(s/60)).padStart(2,"0")+":"+String(s%60).padStart(2,"0");
+let offset=0, started=null, active=-1;
+const elapsed=()=>Math.min(180,offset+(started===null?0:(performance.now()-started)/1000));
+const buttons=steps.map(([at,name])=>{
+  const b=document.createElement("button"),t=document.createElement("span");
+  t.className="time"; t.textContent=fmt(at); b.append(t,name);
+  b.onclick=()=>{offset=at;if(started!==null)started=performance.now();render()};
+  document.querySelector("nav").append(b);return b;
+});
+function render(){
+  const s=elapsed(), i=steps.findLastIndex(step=>step[0]<=s);
+  if(s>=180){offset=180;started=null}
+  el("remaining").textContent=fmt(Math.ceil(180-s));
+  el("progress").style.width=(100*s/180)+"%";
+  el("go").textContent=started!==null?"暂停":s>=180?"再来一次":s?"继续":"开始演示";
+  el("label").textContent=s>=180?"时间到":(started===null?(s?"已暂停":"准备开始"):"本段剩余 "+Math.ceil((steps[i+1]?.[0]??180)-s)+" 秒");
+  if(i===active)return;
+  active=i;document.body.classList.toggle("buffer",i===steps.length-1);
+  const [,name,where,action,line]=steps[i];
+  el("where").textContent=where;el("title").textContent=name;el("action").textContent=action;
+  el("line").textContent="“"+line+"”";el("next").textContent=steps[i+1]?"接下来　"+steps[i+1][1]:"";
+  buttons.forEach((b,j)=>b.setAttribute("aria-current",String(i===j)));
+}
+el("go").onclick=()=>{
+  if(started===null){if(offset>=180)offset=0;started=performance.now()}
+  else{offset=elapsed();started=null}
+  render();
+};
+el("reset").onclick=()=>{offset=0;started=null;render()};
+document.addEventListener("keydown",e=>{
+  if(e.code==="Space"){e.preventDefault();if(!e.repeat)el("go").click()}
+});
+render();setInterval(render,200);
+</script>
+</body>
+</html>

@@ -1,28 +1,31 @@
-# MarkWeave
-
 <p align="center">
-  <strong>用 Markdown 写作、批注文献，逐段对照阅读英文论文与中文译文</strong>
+  <img src="public/favicon.svg" width="72" height="72" alt="" />
 </p>
+
+<h1 align="center">MarkWeave</h1>
+<p align="center"><strong>本地优先的 Markdown 写作与文献阅读工作区</strong></p>
 
 <p align="center">
   <img src="https://img.shields.io/badge/Version-v0.5.3-428bca?style=flat-square" alt="MarkWeave v0.5.3" />
-  <img src="https://img.shields.io/badge/TypeScript-6.x-blue?style=flat-square&logo=typescript" alt="TypeScript" />
-  <img src="https://img.shields.io/badge/Vite-8.x-purple?style=flat-square&logo=vite" alt="Vite" />
-  <img src="https://img.shields.io/badge/ProseMirror-AST-orange?style=flat-square" alt="ProseMirror" />
-  <img src="https://img.shields.io/badge/Electron-44-47848F?style=flat-square&logo=electron" alt="Electron" />
-  <img src="https://img.shields.io/badge/Mermaid-12-green?style=flat-square" alt="Mermaid" />
-  <img src="https://img.shields.io/badge/KaTeX-0.19-red?style=flat-square" alt="KaTeX" />
+  <img src="https://img.shields.io/badge/Windows-Electron-166c87?style=flat-square" alt="Windows 桌面版" />
+  <img src="https://img.shields.io/badge/Web-Vite-167563?style=flat-square" alt="Web 版" />
 </p>
 
----
+**读英文论文时，用中文查回原句。写下结论时，点一下编号就能回到图表和公式。** MarkWeave 把双语 PDF、所见即所得的 Markdown 编辑和可视化绘图放在同一个工作区。你可以在桌面端手写批注，用 AI 助手核对引用，最后交付一份离线可读的报告。
 
-## 项目简介
+**[体验三分钟示例](examples/three-minute/README.md)**　·　[从源码运行](#从源码运行)　·　[翻译与续译](#翻译与续译)　·　[手写批注](MW-FORMAT.md)　·　[可选后端](server/README.md#启动可选后端)
 
-**MarkWeave** 是一款所见即所得的 Markdown 编辑器，提供 Windows 桌面版和 Web 版。你可以把 PDF 解析成带公式、表格和图片的笔记，翻译英文正文，对照原页检查术语与数据，再把阅读笔记导出为 Markdown、HTML 或 PDF。
+## 三分钟体验
 
-写作时可以切换源码、编辑 Mermaid 和 UML、搜索本地笔记。桌面版还支持直接在正文上手写批注。普通编辑和内置语义检索可离线使用。翻译需要配置模型，云端 PDF 解析和文字送译分别征得同意。
+**多走 4 米，为什么少等 40%？** 在这组模拟实验里，12 台仓库机器人改用预约通行。平均排队时间从 30 秒降至 18 秒。能说配送速度提高了 40% 吗？
 
-[从源码运行](#从源码运行) · [翻译与续译](#翻译与续译) · [双语对照](#双语对照) · [交叉引用](#在文献里查看交叉引用) · [手写批注](MW-FORMAT.md) · [可选后端](server/README.md#启动可选后端)
+[![MarkWeave 原页对照预览。英文和中文并排阅读，路口示意图与两种策略的等待时间保留在原位。](examples/three-minute/assets/reading-preview.png)](examples/three-minute/README.md)
+
+1. **读原文**　载入[双栏英文样稿](examples/three-minute/02-路口实验.pdf)和[配套译段](examples/three-minute/02-原译段落.json)，用中文搜索“电量消耗”，直接定位英文限制条件。
+2. **核对结论**　在[研究笔记](examples/three-minute/01-研究笔记.md)中悬停表格编号，跳到公式。分母是路口等待时间，全程耗时仍待测。
+3. **画出方案**　打开[调度设计](examples/three-minute/03-调度设计.md)，拖动 Mermaid 节点和 UML 组件，在[路线图](examples/three-minute/04-路线批注.mw)上圈出拥堵点，再把笔记导出为独立 HTML。
+
+整套示例可离线体验，包含[分秒脚本与提词器](examples/three-minute/README.md#现场脚本)。日常编辑和内置语义检索也可离线使用。生成新译文或使用模型问答需配置模型，云端 PDF 解析和文字送译会分别请求同意。
 
 ---
 

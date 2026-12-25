@@ -1,0 +1,45 @@
+{
+  "format": "markweave-reading-v1",
+  "pairs": [
+    {
+      "original": "The four-metre detour",
+      "text": "多走四米的绕行方案"
+    },
+    {
+      "original": "A slightly longer route cut the mean wait at a busy crossing by 40% in a simulated warehouse. What did the robots trade for a shorter queue?",
+      "text": "在一座模拟仓库中，稍远的路线让繁忙路口的平均等待时间缩短了 40%。机器人为此付出了什么代价？"
+    },
+    {
+      "original": "A shared crossing",
+      "text": "共用路口"
+    },
+    {
+      "original": "Twelve robots carried out the same 120 delivery tasks under each policy. Both trials used the same departure times. A single crossing connected the shelves to the loading bays.",
+      "text": "12 台机器人在两种策略下分别执行相同的 120 次配送任务。两轮的出发时刻相同。货架区和装卸区之间只有一个共用路口。"
+    },
+    {
+      "original": "Booking a time slot",
+      "text": "预约通行时段"
+    },
+    {
+      "original": "Under the baseline policy, robots queued in order of arrival. With reservations, each robot booked a free time slot or took a parallel aisle when the crossing was busy.",
+      "text": "基准策略让机器人按到达顺序排队。采用预约策略后，机器人可以预订空闲时段，路口繁忙时也可改走平行通道。"
+    },
+    {
+      "original": "Less time in line",
+      "text": "排队时间缩短"
+    },
+    {
+      "original": "The mean wait per delivery fell from 30 to 18 seconds. The mean distance rose from 96 to 100 metres. The extra four metres bought a shorter wait on this task set.",
+      "text": "每次配送的平均等待时间从 30 秒降至 18 秒，平均路程从 96 米增至 100 米。在这组任务中，多走 4 米换来了更短的等待。"
+    },
+    {
+      "original": "What remains unknown",
+      "text": "仍待验证的问题"
+    },
+    {
+      "original": "We did not measure total trip time or battery use. The shorter queue alone does not establish that deliveries were faster or more energy efficient. A second trial should track both outcomes.",
+      "text": "本次没有测量全程耗时和电量消耗。仅凭排队时间缩短，无法断定配送更快或更省电。下一轮应同时记录这两项指标。"
+    }
+  ]
+}

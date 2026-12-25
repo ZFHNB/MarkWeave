@@ -1,0 +1,83 @@
+{
+  "version": 1,
+  "width": 755,
+  "height": 190,
+  "showGrid": false,
+  "nodes": [
+    {
+      "id": "scheduler",
+      "kind": "uml_component",
+      "x": 295,
+      "y": 55,
+      "width": 165,
+      "height": 80,
+      "text": "任务调度器",
+      "fontSize": 17,
+      "fill": "#E7F1FC",
+      "stroke": "#3972AC",
+      "textColor": "#153F67"
+    },
+    {
+      "id": "slots",
+      "kind": "uml_database",
+      "x": 38,
+      "y": 55,
+      "width": 165,
+      "height": 80,
+      "text": "路口预约表",
+      "fontSize": 17,
+      "fill": "#DDF5F0",
+      "stroke": "#18816F",
+      "textColor": "#10594B"
+    },
+    {
+      "id": "robot",
+      "kind": "rounded",
+      "x": 552,
+      "y": 55,
+      "width": 165,
+      "height": 80,
+      "text": "配送机器人",
+      "fontSize": 17,
+      "fill": "#FFF0E0",
+      "stroke": "#BB642B",
+      "textColor": "#793B17"
+    }
+  ],
+  "edges": [
+    {
+      "id": "query",
+      "from": {
+        "type": "node",
+        "nodeId": "scheduler",
+        "port": "left"
+      },
+      "to": {
+        "type": "node",
+        "nodeId": "slots",
+        "port": "right"
+      },
+      "endHead": "arrow",
+      "curve": "straight",
+      "label": "查空档",
+      "stroke": "#628196"
+    },
+    {
+      "id": "dispatch",
+      "from": {
+        "type": "node",
+        "nodeId": "scheduler",
+        "port": "right"
+      },
+      "to": {
+        "type": "node",
+        "nodeId": "robot",
+        "port": "left"
+      },
+      "endHead": "arrow",
+      "curve": "straight",
+      "label": "发路线",
+      "stroke": "#628196"
+    }
+  ]
+}

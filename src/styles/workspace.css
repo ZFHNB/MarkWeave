@@ -356,6 +356,17 @@ body.is-source-mode #btn-toggle-source {
 }
 .ty-settings-dialog .ty-btn-primary:hover { background: var(--primary-color); }
 .ty-settings-dialog .ty-settings-panel.active { animation: mw-panel 160ms var(--mw-ease); }
+.mw-about { max-width: 510px; margin: 0 auto; padding: 12px 0; color: var(--text-color); }
+.mw-about-brand, .mw-about-actions {
+  display: flex; align-items: center; justify-content: center; gap: 10px; flex-wrap: wrap;
+}
+.mw-about-brand h2 { margin: 0; font-size: 23px; letter-spacing: -0.6px; }
+.mw-about-brand #about-version { color: var(--mw-muted); font-size: 12px; }
+.mw-about-lead { margin: 10px 0 18px; font-size: 14px; text-align: center; font-weight: 600; }
+.mw-about ul { margin: 0 auto 20px; padding: 0; list-style: none; }
+.mw-about li { display: flex; gap: 10px; margin-block: 9px; font-size: 13px; line-height: 1.65; }
+.mw-about li svg { color: var(--mw-accent); flex: none; margin-top: 3px; }
+.mw-about-actions a { text-decoration: none; }
 @media (min-width: 820px) {
   .ty-modal-card.ty-settings-dialog {
     width: min(840px, calc(100vw - 40px));

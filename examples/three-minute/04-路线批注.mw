@@ -1,0 +1,13 @@
+# 路线草图
+
+橙线经过共用路口。绿线在路口前分流，多走 4 米，回到同一个装卸区。
+
+```mw-canvas
+{"version":1,"id":"crossing","camera":{"x":0,"y":0,"zoom":1},"objects":[{"id":"s0","type":"shape","kind":"rect","x1":68,"y1":90,"x2":88,"y2":123,"color":"#73869A","width":2,"opacity":0.55},{"id":"s1","type":"shape","kind":"rect","x1":68,"y1":188,"x2":88,"y2":221,"color":"#73869A","width":2,"opacity":0.55},{"id":"s2","type":"shape","kind":"rect","x1":99,"y1":90,"x2":119,"y2":123,"color":"#73869A","width":2,"opacity":0.55},{"id":"s3","type":"shape","kind":"rect","x1":99,"y1":188,"x2":119,"y2":221,"color":"#73869A","width":2,"opacity":0.55},{"id":"s4","type":"shape","kind":"rect","x1":407,"y1":90,"x2":427,"y2":123,"color":"#73869A","width":2,"opacity":0.55},{"id":"s5","type":"shape","kind":"rect","x1":407,"y1":188,"x2":427,"y2":221,"color":"#73869A","width":2,"opacity":0.55},{"id":"s6","type":"shape","kind":"rect","x1":438,"y1":90,"x2":458,"y2":123,"color":"#73869A","width":2,"opacity":0.55},{"id":"s7","type":"shape","kind":"rect","x1":438,"y1":188,"x2":458,"y2":221,"color":"#73869A","width":2,"opacity":0.55},{"id":"s8","type":"shape","kind":"line","x1":266,"y1":77,"x2":266,"y2":234,"color":"#73869A","width":13,"opacity":0.14},{"id":"s9","type":"shape","kind":"arrow","x1":62,"y1":155,"x2":480,"y2":155,"color":"#D87833","width":4,"opacity":1},{"id":"s10","type":"shape","kind":"ellipse","x1":254,"y1":143,"x2":278,"y2":167,"color":"#D87833","width":4,"opacity":1},{"id":"s11","type":"shape","kind":"line","x1":155,"y1":154,"x2":155,"y2":55,"color":"#109889","width":4,"opacity":1},{"id":"s12","type":"shape","kind":"line","x1":155,"y1":55,"x2":380,"y2":55,"color":"#109889","width":4,"opacity":1},{"id":"s13","type":"shape","kind":"arrow","x1":380,"y1":55,"x2":380,"y2":154,"color":"#109889","width":4,"opacity":1},{"id":"t14","type":"text","text":"绕行 100 m","x":219,"y":18,"color":"#109889","fontSize":18},{"id":"t15","type":"text","text":"直行 96 m","x":170,"y":167,"color":"#D87833","fontSize":16},{"id":"t16","type":"text","text":"共用路口","x":281,"y":111,"color":"#D87833","fontSize":16},{"id":"t17","type":"text","text":"货架区","x":59,"y":235,"color":"#73869A","fontSize":16},{"id":"t18","type":"text","text":"装卸区","x":411,"y":235,"color":"#73869A","fontSize":16},{"id":"t19","type":"text","text":"示意图  ·  不按比例","x":189,"y":282,"color":"#73869A","fontSize":15}]}
+```
+
+**现场讨论**　如果机器人在绿线入口也排起队，下一轮应该在哪里增加计时点？
+
+```mw-ink
+{"version":1,"strokes":[{"id":"underline","segments":[{"block":0,"signature":"heading:oeav4g","points":[{"x":0,"y":44,"pressure":0.3},{"x":24,"y":43,"pressure":0.6},{"x":52,"y":41,"pressure":0.8},{"x":78,"y":42,"pressure":0.8},{"x":108,"y":42,"pressure":0.5},{"x":135,"y":43,"pressure":0.15}]}],"style":{"color":"#109889","width":4,"opacity":0.86,"cap":"round"}}]}
+```

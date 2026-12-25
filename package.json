@@ -1,7 +1,7 @@
 {
   "name": "markweave",
   "version": "0.5.3",
-  "description": "MarkWeave - 所见即所得 Markdown 编辑器，集成 Mermaid/UML 可视化绘图、多模型 AI 助手、本地离线语义检索与多格式导出",
+  "description": "本地优先的 Markdown 写作与文献阅读工作区，支持双语 PDF 对照、专业术语翻译、手写批注、Mermaid 与 UML 绘图、本地检索和 AI 问答。",
   "private": true,
   "type": "module",
   "main": "electron/main.cjs",

@@ -6878,20 +6878,23 @@ function openSettingsModal(initialTab = "charts", aiPart = "llm") {
 
         <!-- Tab 6: 关于系统 -->
         <div class="ty-settings-panel" id="tab-panel-about">
-          <div style="text-align: center; padding: 18px 0 10px;">
-            <h2 style="font-size: 22px; font-weight: 700; color: var(--text-color); margin-bottom: 4px;">MarkWeave</h2>
-            <div style="font-size: 13px; color: var(--primary-color); font-weight: 500; margin-bottom: 16px;">
-              <span id="about-version">v${PACKAGE_VERSION}</span> · AI 增强的所见即所得 Markdown 与可视化绘图工作区
+          <section class="mw-about" aria-labelledby="mw-about-name">
+            <div class="mw-about-brand">
+              <img src="./favicon.svg" width="42" height="42" alt="" />
+              <h2 id="mw-about-name">MarkWeave</h2>
+              <span id="about-version">v${PACKAGE_VERSION}</span>
             </div>
-            <p style="font-size: 13px; color: var(--meta-mark-color); line-height: 1.65; max-width: 500px; margin: 0 auto 20px;">
-              MarkWeave 是一款专为深度创作与知识整理打造的所见即所得 Markdown 编辑器，基于 ProseMirror 实现光标驱动的即时语法折叠与流畅排版。内置 Mermaid 流程图拖拽排版与独立 UML 图形交互编辑、多模型 AI 助手（对话、摘要、关联推荐与知识图谱）、本地离线 BGE 语义混合检索、MinerU PDF 智能解析导入、多格式离线导出（独立 HTML / PDF / Pandoc），以及草稿镜像与历史版本保护。
-            </p>
-            <div style="display: flex; justify-content: center; gap: 12px;">
-              <a href="https://github.com/ZFHNB/MarkWeave.git" target="_blank" class="ty-btn" style="text-decoration: none; display: inline-flex; align-items: center; gap: 6px;">
-                <span>🌐</span> GitHub 仓库
-              </a>
+            <p class="mw-about-lead">本地优先的 Markdown 写作与文献阅读工作区</p>
+            <ul>
+              <li>${workspaceIcon("FileText").outerHTML}<span><strong>读论文</strong>　对照中英文 PDF，按语境翻译术语，悬停编号查看图表和引文。</span></li>
+              <li>${workspaceIcon("Workflow").outerHTML}<span><strong>写笔记</strong>　在正文中编辑公式与表格，拖动 Mermaid 和 UML 图形，手写批注。</span></li>
+              <li>${workspaceIcon("Sparkles").outerHTML}<span><strong>整理成果</strong>　离线搜索本地笔记，用 AI 助手核对资料，导出 HTML 或 PDF。</span></li>
+            </ul>
+            <div class="mw-about-actions">
+              <a href="https://github.com/ZFHNB/MarkWeave/tree/main/examples/three-minute" target="_blank" rel="noopener noreferrer" class="ty-btn ty-btn-primary">三分钟演示示例</a>
+              <a href="https://github.com/ZFHNB/MarkWeave" target="_blank" rel="noopener noreferrer" class="ty-btn">GitHub 仓库</a>
             </div>
-          </div>
+          </section>
 
           <div class="ty-settings-section-title" style="margin-top: 20px;">更新</div>
           <div class="ty-settings-row">

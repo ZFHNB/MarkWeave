@@ -1,0 +1,6 @@
+source,target,sense
+crossing,路口,
+time slot,通行时段,
+loading bays,装卸区,
+access token,访问令牌,身份认证
+token,词元,语言模型
