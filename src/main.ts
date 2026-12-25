@@ -1,6 +1,8 @@
 import "./styles/typora-theme.css";
 import "./styles/note-view.css";
 import "./styles/workspace.css";
+import { linkDesktopPdf } from "./translation/linked-pdf";
+import { installSidebarResize } from "./ui/sidebar-resize";
 import { workspaceIcon } from "./ui/workspace-icons";
 import { mountWindowTitleBar } from "./ui/window-titlebar";
 import { reconcileTabs } from "./workspace/tab-strip-view";
@@ -686,6 +688,7 @@ const outlineContainer = document.getElementById("outline-container")!;
 const filesContainer = document.getElementById("files-container")!;
 const fileListContainer = document.getElementById("file-list-items")!;
 const sidebar = document.getElementById("sidebar")!;
+installSidebarResize(sidebar);
 const docTitleEl = document.getElementById("doc-title")!;
 const btnToggleSidebar = document.getElementById("btn-toggle-sidebar")!;
 const btnToggleSource = document.getElementById("btn-toggle-source")!;
@@ -8112,6 +8115,8 @@ function literatureInput(pane: PaneId, withSelection: boolean): LiteratureInput 
     } : undefined,
     openModelSettings: () => openSettingsModal("ai", "llm"),
     pdf: original?.file && /\.pdf$/i.test(original.name) ? { name: original.name, file: original.file } : undefined,
+    linkedPdf: api ? linkDesktopPdf(api, markdown, origin.source ?? origin.assetPath,
+      origin.source ? pdfSourceByDocPath.get(origin.source.replace(/\\/g, "/").toLowerCase()) : undefined) : undefined,
     create: (name, content, kind) => {
       const safe = name.replace(/[\\/:*?"<>|\r\n]/g, "-").slice(0, 100) || "文献";
       const created = createDocument(uniqueTitle(documents, safe + ".md"), content);

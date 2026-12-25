@@ -24,6 +24,42 @@ export function hasAlignment(path?: string) {
   try { return !!path && !!localStorage.getItem(alignmentKey(path)); } catch { return false; }
 }
 
+type ReadingSegment = { part: Segment; original: string; text: string };
+
+// Older plans split prose at both bars of a set size such as |A|. Recover
+// that line with the original identifier, without joining table cells.
+function joinProse(markdown: string, rows: ReadingSegment[]) {
+  const pairs: { original: string; text: string }[] = [];
+  const gap = (a: ReadingSegment, b: ReadingSegment) => markdown.slice(a.part.start + a.part.source.length, b.part.start);
+  for (let i = 0; i < rows.length; i++) {
+    let { original, text } = rows[i];
+    while (i + 1 < rows.length) {
+      const left = rows[i], middle = rows[i+1];
+      // A verbatim identifier may have no translation record of its own.
+      const between = gap(left, middle);
+      let identifier = between.match(/^[ \t]+\|([A-Z])\|[ \t]*$/)?.[1];
+      const next = identifier ? i + 1 : i + 2;
+      const right = rows[next];
+      if (!right || left.original.length < 8 || right.original.length < 8) break;
+      if (!identifier) {
+        if (!/^[A-Z]$/.test(middle.original) || !/^[ \t]+\|$/.test(between) ||
+            !/^\|[ \t]*$/.test(gap(middle,right))) break;
+        identifier = middle.original;
+      }
+      const start = markdown.lastIndexOf("\n", left.part.start - 1) + 1;
+      const end = markdown.indexOf("\n", left.part.start);
+      const line = markdown.slice(start, end === -1 ? undefined : end);
+      if (/^\s*\||\|\s*$|<(?:td|tr|table)\b/i.test(line)) break;
+      const term = " |" + identifier + "|";
+      original += term + (/^[,.;:)]/.test(right.original) ? "" : " ") + right.original;
+      text += term + (/^[,.;:，。；：）]/.test(right.text) ? "" : " ") + right.text;
+      i = next;
+    }
+    pairs.push({ original, text });
+  }
+  return pairs;
+}
+
 // Pair against the current text, not stale translations from a prior revision.
 // Source-side drafts and translated notes both work offline.
 export function readingPairs(markdown: string, id: string, path?: string) {
@@ -36,22 +72,24 @@ export function readingPairs(markdown: string, id: string, path?: string) {
       set.add(row.original);
       originals.set(row.text, set);
     }
-    return planDocument(markdown).flatMap(part => {
-      if (!part.prose) return [];
-      const set = originals.get(maskedProse(part.source));
-      if (set?.size !== 1) return [];
-      return [{ original: [...set][0], text: clean(part.source) }];
-    });
+    const parts = planDocument(markdown).filter(p => p.prose);
+    const masked = parts.map(p => maskedProse(p.source));
+    return joinProse(markdown, parts.flatMap((part, i) => {
+      const set = originals.get(masked[i]);
+      const original = set?.size === 1 ? [...set][0] :
+        findOriginal(pairs, masked[i], masked[i - 1], masked[i + 1])?.original;
+      return original ? [{ part, original, text: clean(part.source) }] : [];
+    }));
   }
   const root = "markweave.translation.v1." + id;
   const draft = readDraft(root + ".document");
   const review = prepareReview(markdown, draft.options, [...localRead("markweave.translation.domain.v1", []),
     ...localRead(root + ".paper", []), ...draft.corrections]);
-  return review.entries.flatMap(e => {
+  return joinProse(markdown, review.entries.flatMap(e => {
     const result = resultFor(e, draft.progress);
     if (!result || result.failed || result.review) return [];
-    return [{ original: maskedProse(e.part.source), text: clean(result.text) }];
-  });
+    return [{ part: e.part, original: maskedProse(e.part.source), text: clean(result.text) }];
+  }));
 }
 
 function keywords(value: string) {

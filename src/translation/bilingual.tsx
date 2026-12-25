@@ -33,6 +33,17 @@ export default function Bilingual({ input, signal }: { input: LiteratureInput; s
     return [...new Map(entries.map(p => [JSON.stringify(p), p])).values()];
   }, [loaded, input]);
   const [file, setFile] = useState(input.pdf);
+  const [finding, setFinding] = useState(!!input.linkedPdf && !input.pdf);
+  useEffect(() => {
+    if (!input.linkedPdf || file) { setFinding(false); return; }
+    const stop = new AbortController();
+    const running = AbortSignal.any([stop.signal, signal]);
+    void input.linkedPdf.load(running).then(found => {
+      if (found && !running.aborted) setFile(previous => previous ?? found);
+    }).catch(() => { /* The explicit file chooser remains available. */ })
+      .finally(() => { if (!running.aborted) setFinding(false); });
+    return () => stop.abort();
+  }, [file, input.linkedPdf, signal]);
   const [book, setBook] = useState<Book>();
   const [options, setOptions] = useState<ReadingOptions>(defaults);
   const [page, setPage] = useState(0);
@@ -75,6 +86,9 @@ export default function Bilingual({ input, signal }: { input: LiteratureInput; s
       task = openPDF(data);
       const result = await matchBook(await task.promise, pairs, running, setStatus);
       running.throwIfAborted();
+      if (result.mapped.size && !loaded && file !== input.pdf && file.file instanceof File) {
+        input.linkedPdf?.remember(file.file);
+      }
       const previous = localRead<Partial<ReturnType<typeof bookmark>> | null>(keyFor(result), null);
       const saved = bookmark(previous, result.pages);
       if (!previous && window.matchMedia("(max-width: 680px)").matches) saved.mode = "vertical";
@@ -84,10 +98,10 @@ export default function Bilingual({ input, signal }: { input: LiteratureInput; s
       setStatus(result.mapped.size ? "" : "未找到对应段落。请核对 PDF 版本，扫描件需先取得文字层。");
     })().catch(() => { if (!running.aborted) setStatus("无法读取 PDF，请检查文件和密码保护。"); });
     return () => { stop.abort(); cancel.current?.abort(); void task?.destroy(); };
-  }, [file, pairs, signal]);
+  }, [file, pairs, signal, input, loaded]);
 
-  // Keep only geometry and reading position in preferences. No PDF bytes,
-  // filenames or imported translation data are stored by this reader.
+  // The bookmark only contains geometry and reading position. Desktop
+  // keeps a manually corrected file path separately, scoped to the note.
   useEffect(() => {
     if (!book) return;
     const root = pages.current;
@@ -261,17 +275,20 @@ export default function Bilingual({ input, signal }: { input: LiteratureInput; s
         <input type="file" multiple disabled={!!saving} accept=".pdf,application/pdf,.json" aria-label="选择对照 PDF" onChange={choose}/></label>
       <label className="ty-btn mw-lit-file">{loaded ? "更换译段" : "载入译段"}<input type="file" disabled={!!saving} accept=".json"
         aria-label="载入原译段落" onChange={choose}/></label>
-      <span className="mw-lit-title mw-lit-grow" title={file?.name}>{file?.name || "选择对应的英文 PDF"}</span>
+      <span className="mw-lit-title mw-lit-grow" title={file?.name}>{file?.name || (finding ? "正在查找关联的 PDF…" : "选择对应的英文 PDF")}</span>
       <small>{book ? "已匹配 " + book.mapped.size + " / " + pairs.length + " 段" : pairs.length ? "可用译段 " + pairs.length : "等待译段"} · 仅在本机处理</small>
       {!!pairs.length && <button className="ty-btn" title="保存原文片段和译文。包含论文文字，请妥善保管。" onClick={() =>
         download((file?.name || input.title).replace(/\.[^.]+$/, "") + "-原译段落.json",
           new Blob([JSON.stringify({ format: "markweave-reading-v1", pairs })], { type: "application/json" }))}>保存译段</button>}
     </div>
-    {!book && !status && <div className="mw-pdf-hint">
-      <strong>{pairs.length ? "已找到本地译文" : "准备原文和译文"}</strong>
-      <p>{pairs.length ? "选择对应的英文 PDF，自动匹配原文位置。未匹配区域保留原貌。" :
-        "打开有本机译段的英文笔记或已关联的译文，也可直接载入一份原译段落 JSON 和对应的英文 PDF。"}</p>
-      <small>点「选择原始 PDF」可同时选中带文字层的 PDF 和原译段落 JSON。译段文件包含论文文字，仅供本次阅读。</small>
+    {!book && !status && !finding && <div className="mw-pdf-hint">
+      <strong>{file ? "已载入原始 PDF" : pairs.length ? "已找到本地译文" : "准备原文和译文"}</strong>
+      <p>{file ? "这篇笔记暂无可用译段。请打开已有翻译记录的笔记，或直接载入原译段落 JSON。" :
+        pairs.length ? "请选择对应的英文 PDF，自动匹配原文位置。未匹配区域保留原貌。" :
+          "打开有本机译段的英文笔记或已关联的译文，也可直接载入原译段落 JSON 和对应的英文 PDF。"}</p>
+      {!file && !loaded && input.linkedPdf && input.sourcePath &&
+        <p>未找到关联的 PDF。选定原文并成功匹配后，会在本机记住此笔记的 PDF 路径。</p>}
+      <small>{!file && "点「选择原始 PDF」可同时选中带文字层的 PDF 和原译段落 JSON。"}译段文件包含论文文字，仅供本次阅读。</small>
     </div>}
     {status && <small role="status">{status}</small>}
     {book && <>

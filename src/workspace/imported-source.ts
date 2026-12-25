@@ -49,7 +49,10 @@ export function originalPathFromMarkdown(markdown: string, documentPath?: string
       const value = JSON.parse(source);
       if (typeof value === "string") originalPath = value;
     } catch {
-      // Older proofing notes may only have source_pdf.
+      // Plain and single-quoted YAML paths are common in external notes.
+      // Limit this fallback to PDFs and preserve older source_pdf links.
+      const path = source.trim().replace(/^'([^']+)'$/, "$1");
+      if (/^[^"'][^\r\n]*\.pdf$/i.test(path)) originalPath = path;
     }
   }
   if (!originalPath || /[\0\r\n]/.test(originalPath) || isMarkdownFile(originalPath)) return null;

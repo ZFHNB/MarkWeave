@@ -4,6 +4,7 @@ import notoUrl from "@expo-google-fonts/noto-sans-sc/400Regular/NotoSansSC_400Re
 import { alignPages, groupRuns, type PageRun, type ReadingPair } from "./page-layout";
 import { analyzeFrame, composeFrame, project, type Frame, type ReaderMode, type Size } from "./reading-frame";
 import { typeset, type InkLine } from "./reading-type";
+import { readingMath } from "./reading-math";
 
 GlobalWorkerOptions.workerSrc = workerUrl;
 export interface ReadingOptions { mode: ReaderMode; reverse: boolean; trim: boolean; translatedOnly: boolean; cut: boolean }
@@ -47,7 +48,7 @@ export async function matchBook(pdf: PDFDocumentProxy, pairs: ReadingPair[], sig
   }
   await fonts;
   signal.throwIfAborted();
-  const matches = alignPages(originals, pairs);
+  const matches = alignPages(originals, pairs.map(p => ({ ...p, text: readingMath(p.text) })));
   return { ...matches, pdf, originals: originals.map(groupRuns), frames: new Map(),
     fingerprint: pdf.fingerprints[0] || crypto.randomUUID() };
 }
@@ -121,7 +122,8 @@ export async function drawPage(book: Book, index: number, options: ReadingOption
   // may now occupy parts of two old baselines.
   for (const line of masks) {
     const { x, y, height: h, width: w } = project(line, view);
-    copy.fillRect(x - 0.065 * h, y - h * 0.84, w + 0.13 * h, h * 1.105);
+    const above = line.above ?? 0.84, below = line.below ?? 0.265;
+    copy.fillRect(x - 0.065 * h, y - h * above, w + 0.13 * h, h * (above + below));
   }
   copy.restore();
   copy.font = "100px " + family;

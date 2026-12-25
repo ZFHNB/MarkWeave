@@ -19,6 +19,7 @@ export interface LiteratureInput {
   markdown: string;
   selection?: { text: string; start: number };
   pdf?: { name: string; file: Blob };
+  linkedPdf?: import("./linked-pdf").LinkedPdf;
   tab?: Tab;
   openModelSettings?: () => void;
   onBackground?: (plan: TranslationPlan) => void;

@@ -75,6 +75,29 @@ html, body {
   translate: -100% 0;
 }
 
+.ty-sidebar, .wm-side { position: relative; }
+.mw-sidebar-resize {
+  position: absolute;
+  inset: 0 -5px 0 auto;
+  width: 10px;
+  z-index: 12;
+  cursor: col-resize;
+  touch-action: none;
+  app-region: no-drag;
+  outline: none;
+}
+.mw-sidebar-resize::after {
+  content: "";
+  position: absolute;
+  inset: 0 4px;
+  background: var(--primary-color, #1479cd);
+  opacity: 0;
+}
+.mw-sidebar-resize:is(:hover, :focus-visible)::after,
+.is-resizing > .mw-sidebar-resize::after { opacity: 1; }
+.ty-sidebar.collapsed .mw-sidebar-resize { display: none; }
+body:has(.is-resizing > .mw-sidebar-resize) { cursor: col-resize; }
+
 .ty-sidebar-tabs {
   display: flex;
   height: 42px;

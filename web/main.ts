@@ -8,6 +8,7 @@ import { createNote, listNotes, updateNoteContent, type Note } from "./notes/mod
 import { createRepository, type NoteRepository } from "./notes/repository";
 import { NoteWrites } from "./notes/writes";
 import { NoteView } from "../src/ui/note-view";
+import { installSidebarResize } from "../src/ui/sidebar-resize";
 import { browserOriginalPreview, isMarkdownFile } from "../src/workspace/imported-source";
 
 const app = document.querySelector<HTMLDivElement>("#app")!;
@@ -49,6 +50,7 @@ app.innerHTML = `
   </div>
 `;
 
+installSidebarResize(document.getElementById("sidebar")!, 280);
 const els = {
   search: document.getElementById("search") as HTMLInputElement,
   tagbar: document.getElementById("tagbar")!,
@@ -235,8 +237,9 @@ function literatureInput(): import("../src/translation/dialog").LiteratureInput 
     id: note?.id ?? "empty", title: note?.title ?? "", markdown: note?.content ?? "", selection,
     pdf: original?.file && /\.pdf$/i.test(original.name) ? { name: original.name, file: original.file } : undefined,
     tab: original && /\.pdf$/i.test(original.name) && !note?.content.trim() ? "pdf" : "translate",
-    create: (title, content) => {
-      const created = createNote({ title, content });
+    create: (title, content, source) => {
+      const keepPdf = source !== "clip" && original?.file && /\.pdf$/i.test(original.name);
+      const created = createNote({ title, content, original: keepPdf ? original : undefined });
       notes = [created, ...notes];
       els.search.value = "";
       activeTags = [];
