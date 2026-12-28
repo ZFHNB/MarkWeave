@@ -1,5 +1,14 @@
+const negationPairs: [RegExp, RegExp][] = [
+  [/\b(?:answer(?:s|ed)?|respond(?:s|ed)?)\s+["'“‘]?no\b/i, /(?:回答|答复|答案|选择|选项)(?:是|为|了)?\s*[「『“‘"']?(?:否(?:定)?|No\b)/i],
+  [/\bwhether\b[^.!?;]{0,180}?\bor not\b/i, /(?:无论|不论|不管).{0,20}?(?:是否|与否)/],
+];
+
+export function matchesLegacyNegation(source: string, target: string) {
+  return negationPairs.some(([en, zh]) => en.test(source) && zh.test(target));
+}
+
 // Evaluate only masked prose. Neither the original file nor the candidate is
-// sent to a second service. A warning suspends automatic acceptance, not editing.
+// sent to a second service. These are reading hints, not structural failures.
 const up = /\b(?:increas(?:e[sd]?|ing)|improv(?:e[sd]?|ing)|rais(?:e[sd]?|ing)|rose|ris(?:es?|ing)|grew|grows?|higher|boost(?:s|ed)?)\b/gi;
 const down = /\b(?:reduc(?:e[sd]?|ing)|decreas(?:e[sd]?|ing)|drop(?:s|ped|ping)?|fell|falls?|lower(?:s|ed)?|declin(?:e[sd]?|ing)|worsen(?:s|ed)?)\b/gi;
 const cnUp = /上升|提升|提高|增加|增大|增长|上调|上涨|升高|升至|更高|高于|改善|改进|增强|增至|扩大|越高越[好优]/g;
@@ -40,11 +49,7 @@ export function checkMeaning(source: string, target: string): string[] {
   // A yes/no answer and a whether-or-not clause have their own Chinese
   // constructions. Match both sides locally, leaving other negations intact.
   let enRest = en, zhRest = zh;
-  const pairs: [RegExp, RegExp][] = [
-    [/\b(?:answer(?:s|ed)?|respond(?:s|ed)?)\s+["'“‘]?no\b/i, /(?:回答|答复|答案|选择|选项)(?:是|为|了)?\s*[「『“‘"']?(?:否(?:定)?|No\b)/i],
-    [/\bwhether\b[^.!?;]{0,180}?\bor not\b/i, /(?:无论|不论|不管).{0,20}?(?:是否|与否)/],
-  ];
-  for (const [sourcePattern, targetPattern] of pairs) {
+  for (const [sourcePattern, targetPattern] of negationPairs) {
     if (sourcePattern.test(enRest) && targetPattern.test(zhRest)) {
       enRest = enRest.replace(sourcePattern, s => s.replace(/\b(?:or not|no)$/i, ""));
       zhRest = zhRest.replace(targetPattern, "");

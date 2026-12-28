@@ -4,11 +4,18 @@ import { BudgetError, createMeter, emptyTotals, validRates, type Rates } from ".
 import { loadPaper, paperFile, paperProgress, paperStore, runQueue, type PaperFile } from "./queue";
 import { localRead, localWrite } from "./review";
 import { TranslationPanel } from "./translation-panel";
+import { linkDesktopPdf } from "./linked-pdf";
+import { originalPathFromMarkdown } from "../workspace/imported-source";
+
+import type { PaperOrigin } from "./paper-output";
+
+interface PendingPaper { file: File; source?: string; note?: string }
 
 interface Props {
   signal: AbortSignal;
   connection?: Connection;
   pdfService?: Connection;
+  onPaper?: (paths: PaperOrigin[], action: "start") => void;
   modelLabel?: string;
   onBusy: (value: boolean) => void;
   download: (title: string, markdown: string) => void;
@@ -18,9 +25,9 @@ interface Props {
 const titleFor = (name: string) => name.replace(/\.(md|markdown|txt|pdf)$/i, "") + "-译文";
 const ratesKey = "markweave.translation.rates.v1";
 
-export function BatchPanel({ signal, connection, pdfService, modelLabel, onBusy, download, create }: Props) {
+export function BatchPanel({ signal, connection, pdfService, onPaper, modelLabel, onBusy, download, create }: Props) {
   const [files, setFiles] = useState<PaperFile[]>([]);
-  const [pdfs, setPdfs] = useState<File[]>([]);
+  const [pdfs, setPdfs] = useState<PendingPaper[]>([]);
   const [pdfOK, setPdfOK] = useState(false);
   const [allowed, setAllowed] = useState(false);
   const [status, setStatus] = useState("");
@@ -71,12 +78,27 @@ export function BatchPanel({ signal, connection, pdfService, modelLabel, onBusy,
     if (!list.length) return;
     setPdfOK(false);
     await work(async active => {
-      const docs: PaperFile[] = [], pending: File[] = [];
+      const docs: PaperFile[] = [], pending: PendingPaper[] = [];
+      const desktop = onPaper && window.markweave;
+      const seen = new Set<string>();
+      const enqueue = (file: File, source?: string, note?: string) => {
+        const key = source?.replace(/\\/g, "/").replace(/^[a-z]:.*/i, value => value.toLowerCase());
+        if (key && seen.has(key)) return;
+        if (key) seen.add(key);
+        pending.push({ file, source, note });
+      };
       for (const file of list) {
         active.throwIfAborted();
-        if (/\.pdf$/i.test(file.name)) { pending.push(file); continue; }
+        if (/\.pdf$/i.test(file.name)) { enqueue(file, desktop?.getPathForFile?.(file) ?? undefined); continue; }
         if (!/\.(md|markdown|txt)$/i.test(file.name)) throw new Error("请选择 Markdown、TXT 或 PDF 文件。");
         const text = new TextDecoder("utf-8", { fatal: true }).decode(await file.arrayBuffer());
+        if (desktop && /\.(?:md|markdown)$/i.test(file.name)) {
+          const note = desktop.getPathForFile?.(file) ?? undefined;
+          if (originalPathFromMarkdown(text, note)?.toLowerCase().endsWith(".pdf")) {
+            const source = await linkDesktopPdf(desktop, text, note).locate?.();
+            if (source) { enqueue(file, source, note); continue; }
+          }
+        }
         docs.push(await paperFile(file.name, text));
       }
       active.throwIfAborted();
@@ -87,7 +109,7 @@ export function BatchPanel({ signal, connection, pdfService, modelLabel, onBusy,
     if (!pdfOK || !pdfService) return;
     await work(async active => {
       const ready = [...files];
-      for (const [i, file] of pdfs.entries()) {
+      for (const [i, { file }] of pdfs.entries()) {
         setStatus("正在解析 " + file.name);
         const content = await parsePdf(pdfService, file, "en", active);
         ready.push(await paperFile(file.name, content));
@@ -116,8 +138,15 @@ export function BatchPanel({ signal, connection, pdfService, modelLabel, onBusy,
       <small>一次选择多篇英文 Markdown、TXT 或 PDF。重新选择相同正文可续译。仅本机记录进度。</small>
     </div>
     {pdfs.length > 0 && <fieldset disabled={running}>
-      <p>待解析 · {pdfs.map(p => p.name).join("、")}</p>
-      {pdfService ? <>
+      <p>{onPaper ? "待翻译" : "待解析"} · {pdfs.map(p => p.source?.split(/[\\/]/).pop() || p.file.name).join("、")}</p>
+      {onPaper ? <>
+        <small>按顺序用本机 PDF2zh 翻译，每篇单独选择保存方式，可选用 MinerU 解析中文 PDF。下方模型预算只用于文本翻译。</small>
+        <button className="ty-btn" onClick={() => {
+          const paths = pdfs.flatMap(p => p.source ? [{ source: p.source, note: p.note }] : []);
+          if (paths.length !== pdfs.length) return setStatus("请重新选择本机的 PDF 文件。");
+          onPaper(paths, "start");
+        }}>逐篇翻译 PDF</button>
+      </> : pdfService ? <>
         <label className="mw-lit-check"><input type="checkbox" checked={pdfOK} onChange={e => setPdfOK(e.target.checked)}/>
           同意将上述 {pdfs.length} 份 PDF 经 {new URL(pdfService.url).host} 上传至 MinerU，解析费另计。已提交的任务无法撤回。</label>
         <button className="ty-btn" disabled={!pdfOK} onClick={() => void parse()}>解析所选 PDF</button>
@@ -140,16 +169,16 @@ export function BatchPanel({ signal, connection, pdfService, modelLabel, onBusy,
     </div>
     {!validRates(rates) && <small className="mw-lit-review">请检查金额。预算须为非负数，启用预算前请同时填写两项正数单价。</small>}
     {files.length > 0 && <>
-      <div className="mw-lit-files">{rows.map(({ p, done, total, output }) => {
+      <div className="mw-lit-files">{rows.map(({ p, label, output }) => {
         return <div className="mw-lit-row" key={p.id}>
           <span className="mw-lit-title mw-lit-grow" title={p.name}>{p.name}</span>
-          <small>{labels[p.id] || (output ? "已完成" : done + " / " + total + " 段")}</small>
+          <small>{labels[p.id] || label}</small>
           <button className="ty-btn" disabled={running || (!chosen && !validRates(rates))} onClick={() => {
             setAllowed(false);
             setLabels(rows => ({ ...rows, [p.id]: "" }));
             setChosen(chosen === p ? undefined : p);
           }}>{chosen === p ? "收起" : "单篇校订"}</button>
-          {output && <button className="ty-btn" onClick={() => download(titleFor(p.name), output)}>下载译文</button>}
+          {output && <button className="ty-btn" disabled={running} onClick={() => download(titleFor(p.name), output)}>下载译文</button>}
         </div>;
       })}</div>
       {!chosen && (target ? <label className="mw-lit-check">

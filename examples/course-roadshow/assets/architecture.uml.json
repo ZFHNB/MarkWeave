@@ -1,0 +1,102 @@
+{
+  "version": 1,
+  "width": 820,
+  "height": 280,
+  "showGrid": false,
+  "nodes": [
+    {
+      "id": "editor",
+      "kind": "uml_component",
+      "x": 36,
+      "y": 98,
+      "width": 176,
+      "height": 84,
+      "text": "ProseMirror\n所见即所得内核",
+      "fontSize": 15,
+      "fill": "#E7F1FC",
+      "stroke": "#2E6DB4",
+      "textColor": "#143A66",
+      "linkTarget": "./01-所见即所得与学术排版.md"
+    },
+    {
+      "id": "diagram",
+      "kind": "uml_interface",
+      "x": 312,
+      "y": 28,
+      "width": 186,
+      "height": 82,
+      "text": "系统分层架构\n概要设计",
+      "fontSize": 15,
+      "fill": "#E6F6F2",
+      "stroke": "#16826D",
+      "textColor": "#0E5547",
+      "linkTarget": "../../docs/sdlc/04-概要设计说明书.md"
+    },
+    {
+      "id": "semantic",
+      "kind": "uml_database",
+      "x": 312,
+      "y": 168,
+      "width": 186,
+      "height": 84,
+      "text": "本地 BGE 索引\n与知识图谱",
+      "fontSize": 15,
+      "fill": "#FFF3E4",
+      "stroke": "#C66A28",
+      "textColor": "#7A3D12",
+      "linkTarget": "./03-文献精读与语义知识库.md"
+    },
+    {
+      "id": "export",
+      "kind": "rounded",
+      "x": 602,
+      "y": 98,
+      "width": 182,
+      "height": 84,
+      "text": "离线交付引擎\nHTML / Slides",
+      "fontSize": 15,
+      "fill": "#F2EDFD",
+      "stroke": "#6D4BC3",
+      "textColor": "#3C257A",
+      "linkTarget": "./04-离线演示稿与多格式导出.md"
+    }
+  ],
+  "edges": [
+    {
+      "id": "e1",
+      "from": { "type": "node", "nodeId": "editor", "port": "right" },
+      "to": { "type": "node", "nodeId": "diagram", "port": "left" },
+      "endHead": "arrow",
+      "curve": "orthogonal",
+      "label": "可视化编排",
+      "stroke": "#5B748B"
+    },
+    {
+      "id": "e2",
+      "from": { "type": "node", "nodeId": "editor", "port": "right" },
+      "to": { "type": "node", "nodeId": "semantic", "port": "left" },
+      "endHead": "arrow",
+      "curve": "orthogonal",
+      "label": "增量索引",
+      "stroke": "#5B748B"
+    },
+    {
+      "id": "e3",
+      "from": { "type": "node", "nodeId": "diagram", "port": "right" },
+      "to": { "type": "node", "nodeId": "export", "port": "left" },
+      "endHead": "arrow",
+      "curve": "orthogonal",
+      "label": "内联 SVG",
+      "stroke": "#5B748B"
+    },
+    {
+      "id": "e4",
+      "from": { "type": "node", "nodeId": "semantic", "port": "right" },
+      "to": { "type": "node", "nodeId": "export", "port": "left" },
+      "endHead": "arrow",
+      "curve": "orthogonal",
+      "label": "引用溯源",
+      "stroke": "#5B748B"
+    }
+  ]
+}

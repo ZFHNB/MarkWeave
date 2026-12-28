@@ -51,7 +51,7 @@ function articleType(value: unknown) {
   return cleanHint(value) || undefined;
 }
 
-function checkTask(task: Task) {
+function checkTask(task: Task): Task {
   if (!task || typeof task.text !== "string" || !task.text.trim() || task.text.length > 6000 ||
       typeof task.context !== "string" || task.context.length > 500 || !Array.isArray(task.terms) ||
       [task.multipliers, task.quantities].some(list => list !== undefined && (!Array.isArray(list) || list.length > 256 ||
@@ -62,6 +62,7 @@ function checkTask(task: Task) {
   }
   return {
     text: task.text, context: cleanHint(task.context), articleType: articleType(task.articleType),
+    ...(task.repair === "meaning" || task.repair === "structure" ? { repair: task.repair } : {}),
     ...(task.multipliers?.length ? { multipliers: task.multipliers } : {}),
     ...(task.quantities?.length ? { quantities: task.quantities } : {}),
     terms: task.terms.map(({ id, source, target, sense }) => ({ id, source, target, sense })),
@@ -208,7 +209,9 @@ export function createBackend(config: Config) {
     if (parts.filter(p => p.task).length > 1) throw new ServiceError(400, "段落过长，请拆分后重试");
     const result = [];
     for (const part of parts) result.push(await translateSegment(part, translate, signal));
+    const issues = result.flatMap(r => r.issues ?? []);
     return { text: result.map(r => r.text).join(""), review: result.some(r => r.review),
+      ...(issues.length ? { issues } : {}),
       ...(result.some(r => r.failed) ? { failed: true } : {}) };
   });
 

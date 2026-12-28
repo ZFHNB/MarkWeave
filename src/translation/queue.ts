@@ -1,4 +1,4 @@
-import { runTranslation, translated, translationOutput } from "./job";
+import { runTranslation, translationReport } from "./job";
 import { localRead, localWrite, prepareReview, readDraft, type Correction } from "./review";
 import { BudgetError } from "./meter";
 import type { Translate } from "./protocol";
@@ -20,8 +20,10 @@ export function loadPaper(paper: PaperFile) {
   return { draft, review, key };
 }
 export function paperProgress({ draft, review }: ReturnType<typeof loadPaper>) {
-  const done = review.entries.filter(e => translated(e, draft.progress)).length;
-  return { done, total: review.entries.length, output: translationOutput(review, draft.progress) };
+  const { done, total, content, notices, fallback, pending } = translationReport(review, draft.progress);
+  const label = !content ? (!pending && total ? "未生成译文" : done + " / " + total + " 段")
+    : fallback.length ? fallback.length + " 段可补译" : notices.length ? notices.length + " 段有疑点" : "已完成";
+  return { done, total, output: content, label };
 }
 export async function runQueue(files: PaperFile[], request: Translate, signal: AbortSignal,
     report: (file: PaperFile, message: string) => void) {
@@ -37,8 +39,7 @@ export async function runQueue(files: PaperFile[], request: Translate, signal: A
         report(file, done + " / " + review.entries.length);
       } });
       signal.throwIfAborted();
-      const { done, total } = paperProgress(plan);
-      report(file, done === total ? "已完成" : (total - done) + " 段需校订");
+      report(file, paperProgress(plan).label);
     } catch (error) {
       if (signal.aborted || error instanceof BudgetError) {
         report(file, "已暂停");

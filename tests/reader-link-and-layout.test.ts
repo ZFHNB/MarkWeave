@@ -22,6 +22,19 @@ it("loads the annotated local PDF lazily and encodes spaces and hash marks once"
   expect(get.mock.calls[0][0]).toBe("app://markweave/__local/D:/papers/hello%20%233.pdf");
   expect(api.statFile).toHaveBeenCalledOnce();
 });
+it("prefers the Markdown binding for translation, independently of the comparison PDF", async () => {
+  const api = {
+    statFile: vi.fn(async (path: string) => ({ path, size: 40, mtime: 1 })),
+    getPathForFile: () => "D:/reader/different.pdf",
+  };
+  const linked = linkDesktopPdf(api, md("original.pdf"), note, "D:/alternate.pdf");
+  linked.remember(new File(["pdf"], "different.pdf"));
+  expect(await linked.locate!()).toBe("D:/notes/original.pdf");
+  expect(api.statFile).toHaveBeenCalledOnce();
+  const source = "---\nsource_pdf: original.pdf\n---\ntext";
+  expect(await linkDesktopPdf(api, source, note).locate!()).toBe("D:/notes/original.pdf");
+});
+
 it("uses a corrected PDF binding only for the same note, then tries legacy links and a sibling file", async () => {
   const get = vi.fn(async () => fileResponse());
   vi.stubGlobal("fetch",get);

@@ -76,8 +76,9 @@ describe("imported original preview", () => {
 });
 
 describe("note formatting toolbar", () => {
-  it("opens literature tools directly and keeps the bilingual action in the PDF preview", () => {
+  it("keeps translation, parsing and clipping on the toolbar without the bilingual shortcut", () => {
     const { controls, button, editor, view, onLiterature } = makeNoteView("A research note");
+    expect(button("双语 PDF 对照与导出")).toBeNull();
     const translate = button("文献翻译与术语校对");
     expect(translate.dispatchEvent(new MouseEvent("mousedown", { cancelable: true }))).toBe(false);
     translate.click();
@@ -85,15 +86,13 @@ describe("note formatting toolbar", () => {
     button("网页剪藏").click();
     view.setDocument("paper", desktopOriginalPreview("D:/paper.pdf", { statFile: async () => null } as unknown as MarkWeaveDesktopAPI));
     button("原文预览").click();
-    const exportButton = button("双语 PDF 对照与导出");
-    expect(exportButton.textContent).toContain("导出");
-    expect(exportButton.closest("[hidden]")).toBeNull();
-    exportButton.click();
-    expect(onLiterature.mock.calls).toEqual([["translate"], ["pdf"], ["clip"], ["bilingual"]]);
+    expect(button("双语 PDF 对照与导出")).toBeNull();
+    expect(button("PDF 解析").closest("[hidden]")).toBeNull();
+    expect(onLiterature.mock.calls).toEqual([["translate"], ["pdf"], ["clip"]]);
     view.setDocument(null, null);
     expect(controls.hidden).toBe(true);
-    exportButton.click();
-    expect(onLiterature).toHaveBeenCalledTimes(4);
+    translate.click();
+    expect(onLiterature).toHaveBeenCalledTimes(3);
     editor.destroy();
   });
 

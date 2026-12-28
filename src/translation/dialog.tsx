@@ -5,7 +5,9 @@ import { openDialog } from "../ui/components";
 import { useSettingsStore } from "../ai/qoder/store/settingsStore";
 import { clip, parsePdf, serviceUrl, status, type Connection, type Features } from "./client";
 import { TranslationPanel } from "./translation-panel";
+import { PaperPanel } from "./pdf2zh";
 import type { TranslationPlan } from "./job";
+import type { PaperAction, PaperOrigin } from "./paper-output";
 import { localRead, localWrite } from "./review";
 import "./dialog.css";
 
@@ -17,12 +19,15 @@ export interface LiteratureInput {
   sourcePath?: string;
   title: string;
   markdown: string;
+  display?: string;
   selection?: { text: string; start: number };
   pdf?: { name: string; file: Blob };
   linkedPdf?: import("./linked-pdf").LinkedPdf;
   tab?: Tab;
   openModelSettings?: () => void;
   onBackground?: (plan: TranslationPlan) => void;
+  onPaperReview?: (source: string, mono: string, dual?: string) => Promise<void>;
+  onPaper?: (source: PaperOrigin | PaperOrigin[], action: PaperAction) => void;
   onClose?: () => void;
   create: (title: string, markdown: string, source: "translation" | "clip" | "pdf") => string | void;
 }
@@ -103,41 +108,57 @@ function Literature({ input, signal }: { input: LiteratureInput; signal: AbortSi
     }
   }
 
-  return <div className="mw-lit">
-    <nav aria-label="文献工具">{(Object.keys(tabs) as Tab[]).map(key =>
-      <button type="button" key={key} aria-pressed={tab === key} disabled={busy} onClick={() => change(key)}>
-        {tabs[key]}</button>)}</nav>
-    {(tab === "translate" || tab === "batch") && <>
-      <div className="mw-lit-row">
-        <strong className="mw-lit-grow mw-lit-title" title={input.title}>{input.title || "未命名文献"}</strong>
-        {tab === "translate" && <select aria-label="翻译范围" disabled={busy} value={onlySelection ? "selection" : "document"}
-          onChange={e => setOnlySelection(e.target.value === "selection")}>
-          {input.selection?.text && <option value="selection">仅选中内容</option>}
-          <option value="document">整篇文档</option>
-        </select>}
-        <select className="mw-lit-service" aria-label="翻译服务" disabled={busy} value={backend ? "server" : "custom"}
+  function settings() {
+    if (input.openModelSettings) input.openModelSettings();
+    else void import("../ai/qoder/model-settings").then(m => m.openModelSettings());
+  }
+  const service = <>
+    <select className="mw-lit-service" aria-label="翻译服务" disabled={busy} value={backend ? "server" : "custom"}
           onChange={e => e.target.value === "connect" ? change("service") : setBackend(e.target.value === "server")}>
           <option value="custom">语言模型 · {configured || "未设置"}</option>
           {connection?.model ? <option value="server">MarkWeave 后端</option> : <option value="connect">连接后端…</option>}
         </select>
-        {!backend && <button className="ty-btn" disabled={busy} onClick={() => {
-          if (input.openModelSettings) input.openModelSettings();
-          else void import("../ai/qoder/model-settings").then(m => m.openModelSettings());
-        }}>模型设置</button>}
+    {!backend && <button className="ty-btn" disabled={busy} onClick={settings}>模型设置</button>}
+  </>;
+  const tools = <>
+    <div className="mw-lit-row">{service}</div>
+    <div className="mw-lit-row">
+      {(Object.keys(tabs) as Tab[]).filter(key => key !== "translate").map(key =>
+        <button key={key} className="ty-btn" type="button" disabled={busy} onClick={() => change(key)}>{tabs[key]}</button>)}
+    </div>
+  </>;
+
+  return <div className="mw-lit">
+    {tab !== "translate" && <nav aria-label="文献工具">{(Object.keys(tabs) as Tab[]).map(key =>
+      <button type="button" key={key} aria-pressed={tab === key} disabled={busy} onClick={() => change(key)}>
+        {tabs[key]}</button>)}</nav>}
+    {(tab === "translate" || tab === "batch") && <>
+      <div className="mw-lit-row">
+        <strong className="mw-lit-grow mw-lit-title" title={input.title}>{input.title || "未命名文献"}</strong>
+        {tab === "translate" && !!input.selection?.text && <select aria-label="翻译范围" disabled={busy} value={onlySelection ? "selection" : "document"}
+          onChange={e => setOnlySelection(e.target.value === "selection")}>
+          {input.selection?.text && <option value="selection">仅选中内容</option>}
+          <option value="document">整篇文档</option>
+        </select>}
+        {tab === "batch" && service}
       </div>
       {tab === "batch" ? <Suspense fallback={<small>正在载入队列…</small>}>
-        <BatchPanel signal={signal} onBusy={setBusy} connection={backend ? connection : undefined}
+        <BatchPanel signal={signal} onBusy={setBusy} onPaper={input.onPaper} connection={backend ? connection : undefined}
           pdfService={connection?.pdf ? connection : undefined} download={download}
           modelLabel={configured ? model + "（" + host + "）" : undefined}
           create={(title, text) => input.create(title, text, "translation")}/>
-      </Suspense> : <TranslationPanel key={String(onlySelection) + String(backend)}
+      </Suspense> : <PaperPanel input={input} selection={onlySelection}>
+        <TranslationPanel key={String(onlySelection) + String(backend)}
         source={onlySelection ? input.selection!.text : input.markdown} localHints={hints}
         paperKey={`markweave.translation.v1.${input.id}.paper`}
         storageKey={`markweave.translation.v1.${input.id}.${onlySelection ? "selection-" + input.selection!.start : "document"}`}
         connection={backend ? connection : undefined} signal={signal} onBusy={setBusy}
         onBackground={onlySelection ? undefined : input.onBackground}
         modelLabel={configured ? model + "（" + host + "）" : undefined}
-        onCreate={text => input.create(name, text, "translation")} onDownload={(text, draft) => download(draft ? name + "-校订稿" : name, text)} />}
+        selection={onlySelection} display={onlySelection ? undefined : input.display} settings={settings} tools={tools}
+        onCreate={text => input.create(name, text, "translation")}
+        onDownload={(text, draft) => download(draft ? name + "-校订稿" : name, text)} />
+      </PaperPanel>}
     </>}
     {tab === "bilingual" && <Suspense fallback={<small>正在加载本地 PDF 阅读器…</small>}>
       <Bilingual input={input} signal={signal}/>
@@ -211,6 +232,14 @@ export function openLiterature(input: LiteratureInput) {
   dialog.overlay.classList.add("mw-lit-overlay");
   const root = createRoot(dialog.query(".mw-lit-mount")!);
   root.render(<Literature signal={controller.signal} input={{ ...input,
+    onPaperReview: input.onPaperReview && ((source, mono, dual) => {
+      dialog.close();
+      return input.onPaperReview!(source, mono, dual);
+    }),
+    onPaper: input.onPaper && ((file, action) => {
+      dialog.close();
+      input.onPaper!(file, action);
+    }),
     onBackground: input.onBackground && (plan => {
       dialog.close();
       input.onBackground!(plan);

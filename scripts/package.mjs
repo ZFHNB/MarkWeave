@@ -86,6 +86,25 @@ async function buildStage(wantDir, wantPortable) {
     fs.cp(path.join(root, "electron"), path.join(projectDir, "electron"), { recursive: true }),
   ]);
 
+  for (const [src, dest] of [["dist/pdf-lib.min.js", "pdf-lib.min.cjs"], ["LICENSE.md", "pdf-lib-LICENSE.md"]]) {
+    await fs.copyFile(path.join(root, "node_modules", "pdf-lib", src), path.join(projectDir, "electron", dest));
+  }
+
+  // This app is type:module. Exercise the staged CommonJS bundle itself,
+  // not the development dependency (which isn't in the shipped app).
+  const validatePdf = `
+    const { PDFDocument } = require("./electron/pdf-lib.min.cjs");
+    const pages = require("./electron/paper-pages.cjs");
+    (async () => {
+      const doc = await PDFDocument.create();
+      for (let n = 0; n < 7; n++) doc.addPage([320, 460]);
+      const part = await pages.slice(Buffer.from(await doc.save()), 0);
+      if (part.pages !== 7 || part.length !== 6) throw Error("PDF 读页自检失败");
+      await pages.load(part.bytes, 6);
+    })().catch(error => { console.error(error.message); process.exitCode = 1; });
+  `;
+  execFileSync(process.execPath, ["-e", validatePdf], { cwd: projectDir, stdio: "inherit" });
+
   const { default: builder } = await import("electron-builder");
   const { build, Platform, Arch } = builder;
   const output = path.join(stage, "directory");

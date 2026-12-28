@@ -1,6 +1,6 @@
 "use strict";
 
-const { app, BrowserWindow, protocol, ipcMain, dialog, shell, Menu, safeStorage, clipboard, nativeImage } = require("electron");
+const { app, BrowserWindow, protocol, ipcMain, dialog, shell, Menu, safeStorage, clipboard, nativeImage, MessageChannelMain } = require("electron");
 const path = require("path");
 const fs = require("fs");
 const os = require("os");
@@ -14,6 +14,7 @@ const {
   extractMineruZip,
   readLocalMineruOutput,
   saveMineruOutput,
+  saveTranslatedPaper,
 } = require("./mineru-output.cjs");
 const { embeddingModels } = require("./embedding-models.cjs");
 const { registerModelHandlers } = require("./model-ipc.cjs");
@@ -464,6 +465,48 @@ ipcMain.handle("file:save", async (_event, payload) => {
   }
 });
 
+// Each question has its own reply port. A destroyed or reloaded renderer
+// cannot leave a task locked or answer a later request.
+function confirmPaper(prompt) {
+  const contents = mainWindow?.webContents;
+  if (!contents || contents.isDestroyed()) return Promise.resolve("cancel");
+  return new Promise(resolve => {
+    const { port1, port2 } = new MessageChannelMain();
+    function finish(answer) {
+      contents.removeListener("destroyed", cancel);
+      contents.removeListener("render-process-gone", cancel);
+      contents.removeListener("did-start-loading", cancel);
+      port1.removeAllListeners();
+      port1.close();
+      resolve(answer);
+    }
+    function cancel() { finish("cancel"); }
+    contents.once("destroyed", cancel);
+    contents.once("render-process-gone", cancel);
+    contents.once("did-start-loading", cancel);
+    port1.once("close", cancel);
+    port1.once("message", event => finish(event.data));
+    port1.start();
+    try { contents.postMessage("pdf2zh:confirm", prompt, [port2]); }
+    catch { port2.close(); cancel(); }
+  });
+}
+
+const pdf2zhTask = require("./pdf2zh.cjs").createPdf2zh({
+  confirm: confirmPaper, store: () => path.join(app.getPath("userData"), "paper-translations"),
+  async parse(paper) {
+    const payload = { pdfPath: paper.pdfPath, language: "ch", enableOcr: true, enableFormula: true };
+    if (paper.mode === "cloud") return parseCloudPdf(payload, paper);
+    const local = await detectLocalMineru();
+    if (!local.available) throw Error("未检测到本地 MinerU。请在 PDF 设置中配置解析服务。中文 PDF 已保留。");
+    return parseLocalPdf({ ...payload, command: local.command, version: local.version }, paper);
+  },
+});
+ipcMain.handle("pdf2zh:task", (event, action, file, mode) => {
+  if (event.sender !== mainWindow?.webContents || event.senderFrame !== event.sender.mainFrame)
+    return { active: false, ready: false, canceled: true };
+  return pdf2zhTask(action, file, mode);
+});
 ipcMain.handle("file:save-translation", (_event, payload) =>
   saveTranslation(payload, options => dialog.showSaveDialog(mainWindow, options)));
 
@@ -962,18 +1005,15 @@ ipcMain.handle("mineru:save-key", async (_event, apiKey) => {
 });
 
 ipcMain.handle("mineru:load-key", async () => {
+  // An environment-only installation has no credentials file.
   const file = credentialFilePath();
-  if (!fs.existsSync(file)) {
-    return { present: false, apiKey: null, source: "none" };
-  }
-
-  // 环境变量优先，便于 CI 与临时覆盖
   const envKey =
     (process.env.MINERU_TOKEN || process.env.MINERU_API_KEY || "").trim();
   if (envKey) {
     return { present: true, apiKey: envKey, source: "env", masked: mask(envKey) };
   }
 
+  if (!fs.existsSync(file)) return { present: false, apiKey: null, source: "none" };
   if (!safeStorage.isEncryptionAvailable()) {
     return { present: false, apiKey: null, source: "none", error: "encryption-unavailable" };
   }
@@ -1116,7 +1156,8 @@ function mask(value) {
 
 const MINERU_LOCAL_CANDIDATES = ["mineru-kit", "mineru", "magic-pdf"];
 
-async function completeMineruImport(result, payload) {
+async function completeMineruImport(result, payload, paper) {
+  if (paper) return saveTranslatedPaper(result, paper);
   const target = payload.output?.targetPath;
   if (!target) return { ok: true, markdown: result.markdown };
 
@@ -1155,10 +1196,11 @@ function runCommand(command, args, timeoutMs = 15000) {
   });
 }
 
-ipcMain.handle("mineru:detect-local", async () => {
+ipcMain.handle("mineru:detect-local", () => detectLocalMineru());
+async function detectLocalMineru() {
   for (const command of MINERU_LOCAL_CANDIDATES) {
     const result = await runCommand(command, ["--version"]);
-    if (result.ok || /\d+\.\d+/.test(result.stdout || result.stderr || "")) {
+    if (result.ok) {
       const output = `${result.stdout}\n${result.stderr}`;
       const versionMatch = output.match(/(\d+\.\d+\.\d+(?:[-+][\w.]+)?)/);
       return {
@@ -1176,13 +1218,14 @@ ipcMain.handle("mineru:detect-local", async () => {
     version: null,
     detail: "未检测到本地 MinerU。可用 `pip install -U mineru` 安装，或切换到云端模式。",
   };
-});
+}
 
 /**
  * 本地解析：运行一次命令行解析，返回产出的 Markdown。
  * 只读取输出文件，不执行任何来自 PDF 的代码。
  */
-ipcMain.handle("mineru:parse-local", async (_event, payload) => {
+ipcMain.handle("mineru:parse-local", (_event, payload) => parseLocalPdf(payload));
+async function parseLocalPdf(payload, paper) {
   if (!payload || typeof payload.pdfPath !== "string") {
     return { ok: false, error: "缺少 PDF 路径" };
   }
@@ -1220,7 +1263,7 @@ ipcMain.handle("mineru:parse-local", async (_event, payload) => {
     const output = fs.existsSync(zipPath)
       ? extractMineruZip(await fs.promises.readFile(zipPath))
       : await readLocalMineruOutput(tmpDir, base);
-    return { ...await completeMineruImport(output, payload), command };
+    return { ...await completeMineruImport(output, payload, paper), command };
   } catch (err) {
     console.error("本地 MinerU 解析失败:", err && err.message);
     return { ok: false, error: String(err && err.message ? err.message : err) };
@@ -1229,7 +1272,7 @@ ipcMain.handle("mineru:parse-local", async (_event, payload) => {
       await fs.promises.rm(tmpDir, { recursive: true, force: true }).catch(() => {});
     }
   }
-});
+}
 
 /* ================= MinerU：云端解析代理 ================= */
 
@@ -1237,7 +1280,8 @@ ipcMain.handle("mineru:parse-local", async (_event, payload) => {
  * 云端解析在主进程发起：密钥不进入渲染进程，
  * 也避免渲染层的跨域限制。
  */
-ipcMain.handle("mineru:parse-cloud", async (_event, payload) => {
+ipcMain.handle("mineru:parse-cloud", (_event, payload) => parseCloudPdf(payload));
+async function parseCloudPdf(payload, paper) {
   if (!payload || typeof payload.pdfPath !== "string") {
     return { ok: false, error: "缺少 PDF 路径", kind: "parse" };
   }
@@ -1258,92 +1302,9 @@ ipcMain.handle("mineru:parse-cloud", async (_event, payload) => {
     return { ok: false, error: "尚未配置 API Key", kind: "not-configured" };
   }
 
-  try {
-    const bytes = await fs.promises.readFile(payload.pdfPath);
-    const fileName = path.basename(payload.pdfPath);
-
-    // 1) 申请上传地址
-    const reqRes = await fetch("https://mineru.net/api/v4/file-urls/batch", {
-      method: "POST",
-      headers: { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json" },
-      body: JSON.stringify({
-        files: [{ name: fileName, is_ocr: payload.enableOcr !== false }],
-        enable_formula: payload.enableFormula !== false,
-        language: payload.language || "ch",
-      }),
-    });
-    const reqJson = await reqRes.json();
-
-    if (reqJson.code !== 0) {
-      return {
-        ok: false,
-        error: reqJson.msg || "申请上传地址失败",
-        code: String(reqJson.code),
-        kind: classifyKind(String(reqJson.code), reqRes.status),
-      };
-    }
-
-    const batchId = reqJson.data.batch_id;
-    const uploadUrl = reqJson.data.file_urls[0];
-
-    // 2) 上传：切勿设置 Content-Type，否则 OSS 签名校验失败
-    const putRes = await fetch(uploadUrl, { method: "PUT", body: bytes });
-    if (!putRes.ok) {
-      return { ok: false, error: `上传失败（HTTP ${putRes.status}）`, kind: "network" };
-    }
-
-    // 3) 轮询
-    const deadline = Date.now() + (payload.timeoutMs || 10 * 60 * 1000);
-    let zipUrl = null;
-    while (Date.now() < deadline) {
-      await new Promise((r) => setTimeout(r, payload.pollIntervalMs || 3000));
-      const res = await fetch(`https://mineru.net/api/v4/extract-results/batch/${batchId}`, {
-        headers: { Authorization: `Bearer ${apiKey}` },
-      });
-      const json = await res.json();
-      const item = json?.data?.extract_result?.[0];
-      if (!item) continue;
-
-      if (item.state === "failed") {
-        return {
-          ok: false,
-          error: item.err_msg || "解析失败",
-          kind: "parse",
-        };
-      }
-      if (item.state === "done") {
-        zipUrl = item.full_zip_url;
-        break;
-      }
-    }
-
-    if (!zipUrl) {
-      return { ok: false, error: "解析超时", kind: "network", retryable: true };
-    }
-
-    // 4) 下载并保存 Markdown 与其引用的图片
-    const zipRes = await fetch(zipUrl);
-    if (!zipRes.ok) return { ok: false, error: `下载结果失败（HTTP ${zipRes.status}）`, kind: "network", retryable: true };
-    const zipBuf = Buffer.from(await zipRes.arrayBuffer());
-    return await completeMineruImport(extractMineruZip(zipBuf), payload);
-  } catch (err) {
-    const message = String(err && err.message ? err.message : err);
-    return {
-      ok: false,
-      error: message,
-      // 网络层异常通常是 fetch 抛出
-      kind: /fetch failed|ENOTFOUND|ECONN/i.test(message) ? "network" : "unknown",
-      retryable: true,
-    };
-  }
-});
-
-/** 官方业务码 → 界面动作类别 */
-function classifyKind(code, status) {
-  if (code === "A0202" || code === "A0211" || status === 401) return "auth";
-  if (code === "-60018" || code === "-60019" || status === 429) return "quota";
-  if (/^-6000[3-7]$/.test(code)) return "parse";
-  return "unknown";
+  return require("./mineru-cloud.cjs").parseCloud({
+    payload, paper, apiKey, complete: completeMineruImport,
+  });
 }
 
 ipcMain.handle("pandoc:convert", async (_event, payload) => {
@@ -1461,7 +1422,7 @@ ipcMain.handle("file:stat", async (_event, targetPath) => {
   if (!targetPath || typeof targetPath !== "string") return null;
   try {
     const stat = await fs.promises.stat(targetPath);
-    return { path: targetPath, mtime: stat.mtimeMs, size: stat.size };
+    return stat.isFile() ? { path: path.normalize(targetPath), mtime: stat.mtimeMs, size: stat.size } : null;
   } catch {
     return null;
   }
@@ -1609,9 +1570,10 @@ ipcMain.handle("history:remove", async (_event, payload) => {
   return removed;
 });
 
-ipcMain.handle("dialog:choose-directory", async () => {
+ipcMain.handle("dialog:choose-directory", async (_event, purpose, initial) => {
   const result = await dialog.showOpenDialog(mainWindow, {
-    title: "选择历史副本目录",
+    title: purpose === "paper" ? "选择翻译成果保存目录" : "选择历史副本目录",
+    ...(purpose === "paper" && typeof initial === "string" && path.isAbsolute(initial) && { defaultPath: initial }),
     properties: ["openDirectory", "createDirectory"],
   });
   if (result.canceled || !result.filePaths?.length) return null;

@@ -6,6 +6,7 @@ export interface Lock extends Term { id: string; literal?: boolean }
 export interface Task {
   text: string;
   context: string;
+  repair?: "meaning" | "structure";
   verbatim?: true;
   articleType?: string;
   multipliers?: string[];
@@ -13,10 +14,11 @@ export interface Task {
   terms: { id: string; source: string; sense: string; target: string }[];
 }
 export interface Segment { start: number; source: string; locks: Lock[]; task?: Task; prose?: "body" | "heading" }
+export interface Fragment { source: string; text: string; review: boolean; issues?: string[] }
 export interface Result {
   text: string; review: boolean; manual?: boolean; failed?: boolean; suggestion?: string; issues?: string[];
   rejected?: string; recovered?: boolean; interrupted?: true;
-  fragments?: Record<number, { source: string; text: string; review: boolean }>;
+  fragments?: Record<number, Fragment>;
 }
 
 // Protect local paths and non-prose runs before splitting long paragraphs.
@@ -108,9 +110,23 @@ export const tableTag = /^<\/?(?:table|thead|tbody|tfoot|tr|th|td|caption|colgro
 // heading, or explicit glossary override must still go through translation.
 export function tableIdentifiers(source: string) {
   const cells = source.split(/<\/?(?:table|thead|tbody|tfoot|tr|th|td|caption|colgroup|col)\b[^>]*>/i);
-  return cells.every(cell => !cell.trim() || cell.trim().replace(/\\\s+/g, "\\").split(/\s+/).every(s =>
-    /^(?:[A-Za-z]{1,12}-)?[A-Z][A-Z\d]{1,23}(?:\\[A-Z\d]+)?(?:[-_.]\d+)*$/.test(s) &&
-    /(?:\\|[-_]|[A-Z]\d)/.test(s)));
+  return cells.every(cell => {
+    if (!cell.trim()) return true;
+    const tokens = cell.trim().replace(/\s*\\\s*/g, "\\").split(/\s+/);
+    // Repeated algorithm variants with separate run numbers, e.g. a
+    // shared family prefix followed by a name, index, name, index.
+    if (tokens.length >= 4 && tokens.length % 2 === 0 && /^[A-Z][a-z]+-/.test(tokens[0]) &&
+        tokens.every((s, i) => i % 2 ? /^\d+$/.test(s) :
+          /^[A-Z][a-z]+-[A-Z][a-zA-Z]*$/.test(s) && s.split("-")[0] === tokens[0].split("-")[0]) &&
+        tokens.some(s => /-[A-Z]{2,}$/.test(s))) return true;
+    return tokens.every(s =>
+      /^(?:[A-Za-z]{1,12}-)?[A-Z][A-Z\d]{1,23}(?:\\[A-Z\d]+)?(?:[-_.]\d+)*$/.test(s) &&
+        /(?:\\|[-_]|[A-Z]\d)/.test(s) ||
+      // Mixed-case model lists sometimes lose the gap before their first
+      // numbered variant. Require an acronym and a variant or group label.
+      tokens.length > 1 && /^[A-Z][A-Za-z\d]*(?:[-_\\][A-Za-z\d]+)*$/.test(s) &&
+        /[A-Z]{2,}/.test(s) && (/-\d+$/.test(s) || /[A-Z]{3,}$/.test(s) && /[a-z]/.test(s)));
+  });
 }
 
 export function buildTask(source: string, locks: Lock[], context: string, articleType?: string): Task | undefined {

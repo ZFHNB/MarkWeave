@@ -6,7 +6,25 @@
  * 只有"两条路都走不通"或"需要用户做选择"时才提示。
  */
 
+import type { MarkWeaveDesktopAPI } from "./desktop";
+
 export type ParseMode = "local" | "cloud";
+
+/** Probe independently so a failed CLI probe never hides a usable cloud configuration. */
+export async function detectParseMode(
+  api: Pick<MarkWeaveDesktopAPI, "mineruLoadKey" | "mineruDetectLocal">, preferred: ParseMode
+) {
+  const [localInfo, cloud] = await Promise.all([
+    api.mineruDetectLocal?.().catch(() => undefined),
+    api.mineruLoadKey?.().catch(() => undefined),
+  ]);
+  const decision = decideParseMode(preferred, {
+    localReady: Boolean(localInfo?.available),
+    cloudReady: Boolean(cloud?.present && cloud.apiKey?.trim()),
+    localDetail: localInfo?.detail,
+  });
+  return { localInfo, decision };
+}
 
 /** 当前可用的解析能力 */
 export interface ParseAvailability {

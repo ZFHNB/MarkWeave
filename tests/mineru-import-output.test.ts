@@ -37,6 +37,27 @@ describe("MinerU import persistence", () => {
     expect(md).toContain(code);
   });
 
+  it("restores a broken table from its unique local crop without altering fenced examples or regular imports", async () => {
+    const broken = '<table><tr><td rowspan=1>合计</td><td>单价</td></tr><tr><td>1.892.50</td></tr></table>';
+    const plain = broken.replace("1.892.50", "1.89</td><td colspan=1>2.50");
+    const row = { type: "table", table_body: broken, img_path: "images/table.jpg", page_idx: 36 };
+    const make = (rows: object[]) => extractMineruZip(fixtureZip([
+      { name: "full.md", data: [broken, plain, "~~~html", broken, "~~~"].join("\n") },
+      { name: "images/table.jpg", data: "table crop" },
+      { name: "file_content_list.json", data: JSON.stringify(rows), compress: true },
+    ]));
+    const result = make([row]);
+    const saved = await saveMineruOutput(result, path.join(folder, "source.pdf"), path.join(folder, "translation.md"), { pdfFolder: "mw-test" });
+    const md = await readFile(saved.path, "utf8");
+    expect(md).toContain("| 1.89 | 2.50 |");
+    expect(md).toContain("~~~html\n" + broken);
+    const ref = /!\[中文 PDF 第 37 页表格原图\]\((.*?)\)/.exec(md)![1];
+    expect(await readFile(path.join(folder, ref), "utf8")).toBe("table crop");
+    expect(normalizeMineruTables(broken)).toBe(broken);
+    for (const rows of [[row, row], [{ ...row, img_path: "../images/table.jpg" }], [{ ...row, page_idx: -1 }]])
+      expect(normalizeMineruTables(broken, make(rows).tables)).toBe(broken);
+  });
+
   it("creates translation siblings exclusively and refuses missing sources, non-documents and arbitrary destinations", async () => {
     const source = path.join(folder, "原稿.markdown");
     const existing = path.join(folder, "原稿-译文.md");
@@ -45,6 +66,8 @@ describe("MinerU import persistence", () => {
     const content = "# 译稿\r\n\r\n![图](images/plot.png)\r\n";
     const writes = await Promise.all([1, 2].map(() => saveTranslation({ source, content, path: source })));
     expect(writes.map(item => item.path).sort()).toEqual([1, 2].map(n => path.join(folder, "原稿-译文 (" + n + ").md")));
+    const copies = await Promise.all([1, 2].map(() => saveTranslation({ source, content, reading: true })));
+    expect(copies.map(item => path.basename(item.path)).sort()).toEqual(["原稿-阅读稿 (1).md", "原稿-阅读稿.md"]);
     for (const item of writes) expect(await readFile(item.path, "utf8")).toBe(content);
     expect(await readFile(source, "utf8")).toBe("English");
     expect(await readFile(existing, "utf8")).toBe("old");

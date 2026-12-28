@@ -12,7 +12,7 @@ it("unlocks the sidebar after validation failures and saves confirmed edits offl
   const request = vi.fn().mockResolvedValue("invalid");
   const storageKey = "manual-review";
   status.start(source, { review, draft: blankDraft(), storageKey, request: Promise.resolve(request) }, save, open);
-  await vi.waitFor(() => expect(root.textContent).toContain("未完成"));
+  await vi.waitFor(() => expect(root.textContent).toContain("未生成译文"));
   expect(status.busy).toBe(false);
   expect(save).not.toHaveBeenCalled();
   const draft = readDraft(storageKey);
@@ -22,7 +22,7 @@ it("unlocks the sidebar after validation failures and saves confirmed edits offl
   status.start(source, { review, draft, storageKey, request: null }, save, open);
   await vi.waitFor(() => expect(open).toHaveBeenCalledWith("D:/a/ready.md"));
   expect(save.mock.calls[0][0].content).toBe("人工校订稿。");
-  expect(request).toHaveBeenCalledTimes(2);
+  expect(request).toHaveBeenCalledTimes(3);
   localStorage.removeItem(storageKey);
 });
 

@@ -1,4 +1,7 @@
 .mw-lit-overlay .ty-modal-card { max-height: 92dvh; padding: 20px 24px; gap: 12px; }
+.mw-paper-frame { display: block; width: 100%; height: min(72dvh, 1100px); border: none; }
+.mw-lit-paper > .mw-lit-row { flex-wrap: wrap; }
+.mw-lit-paper .mw-lit-row button { white-space: normal; }
 .mw-lit-queue { display: grid; gap: 12px; min-width: 0; }
 .mw-lit-queue > fieldset.mw-lit-row label { flex: 1; min-width: 105px; }
 .mw-lit-queue .mw-lit-files { max-height: 220px; overflow: auto; display: grid; gap: 5px; }
@@ -19,6 +22,30 @@
   font: inherit; font-weight: 500; border-bottom: 2px solid transparent; cursor: pointer;
 }
 .mw-lit nav button[aria-pressed=true] { color: var(--primary-color); border-color: currentColor; font-weight: 650; }
+.mw-lit-options { min-width: 0; border-top: 1px solid var(--border-color); }
+.mw-lit-options > summary, .mw-lit-failed > summary, .mw-lit-notices summary {
+  padding: 8px 0 4px; cursor: pointer; font-size: 13px; font-weight: 500;
+}
+.mw-lit-options > summary { color: var(--lit-weak, var(--text-secondary)); }
+.mw-lit-options-body { display: flex; flex-direction: column; gap: 12px; min-width: 0; margin-top: 10px; }
+.mw-lit-options-body > *, .mw-lit-row > * { min-width: 0; max-width: 100%; box-sizing: border-box; }
+.mw-lit-progress { display: grid; gap: 7px; font-variant-numeric: tabular-nums; font-weight: 500; }
+.mw-lit-progress progress { width: 100%; height: 6px; }
+.mw-lit .mw-lit-check span { min-width: 0; overflow-wrap: anywhere; }
+.mw-lit > .ty-btn { align-self: flex-start; justify-content: center; min-width: 144px; }
+.mw-lit .mw-lit-failed > summary, .mw-lit-notices summary { color: var(--primary-color); }
+.mw-lit-notices { overflow-wrap: anywhere; gap: 10px; }
+.mw-lit-notices details { border-top: 1px solid var(--border-color); }
+.mw-lit-notices p { white-space: pre-wrap; margin: 6px 0; line-height: 1.75; }
+.mw-lit-notices p[lang=en] { font-size: 13px; color: var(--lit-weak); }
+.mw-lit.mw-lit-complete {
+  position: fixed; right: 16px; bottom: 16px; z-index: 1000;
+  flex-direction: row; align-items: center; flex-wrap: wrap; gap: 8px;
+  padding: 9px 12px; border: 1px solid var(--border-color); border-radius: 10px;
+  background: var(--bg-color); box-shadow: 0 4px 18px #0002; font-size: 13px;
+  max-width: calc(100vw - 32px); box-sizing: border-box;
+}
+.mw-lit-complete button { font: inherit; padding: 3px; border: 0; color: var(--primary-color); background: none; cursor: pointer; }
 .mw-lit-row { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; }
 .mw-lit fieldset { min-width: 0; border: 0; margin: 0; padding: 0; }
 .mw-lit fieldset.mw-lit-row { align-items: flex-end; }
@@ -44,6 +71,7 @@
 .mw-lit-file input { position: absolute; inset: 0; width: 100%; opacity: 0; cursor: pointer; }
 .mw-lit-file:focus-within { outline: 2px solid var(--primary-color); }
 .mw-lit-comparison { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.mw-lit-comparison.mw-lit-narrow { grid-template-columns: minmax(0, 1fr); }
 .mw-lit .mw-lit-comparison textarea {
   width: 100%; resize: vertical; min-height: 110px; height: clamp(130px, 21vh, 240px); padding: 12px 14px;
   line-height: 1.75; font-size: 15px; opacity: 1; overflow-wrap: anywhere;
@@ -62,10 +90,10 @@
 .mw-lit-rejected summary { cursor: pointer; font-size: 13px; color: var(--primary-color); }
 .mw-lit .mw-lit-rejected textarea { width: 100%; resize: vertical; min-height: 90px; margin-top: 5px; overflow-wrap: anywhere; }
 .mw-lit .mw-lit-rejected small { display: block; margin-top: 5px; }
-.mw-lit .mw-lit-failed select { width: 100%; text-overflow: ellipsis; }
+.mw-lit .mw-lit-failed select { width: 100%; box-sizing: border-box; text-overflow: ellipsis; }
 .mw-lit-failed > :not(summary) { max-width: 100%; margin-top: 8px; }
 .mw-lit-failed > small { display: block; }
-.mw-lit .mw-lit-failed textarea { width: 100%; min-height: 110px; line-height: 1.6; resize: vertical; }
+.mw-lit .mw-lit-failed textarea { width: 100%; box-sizing: border-box; min-width: 0; min-height: 110px; line-height: 1.6; resize: vertical; }
 .mw-lit textarea[readonly] { background: var(--sidebar-bg-color); }
 .mw-lit small, .mw-lit [role=status] { font-size: 12px; color: var(--lit-weak); overflow-wrap: anywhere; }
 .mw-lit-terms .mw-lit-row { margin-bottom: 8px; }

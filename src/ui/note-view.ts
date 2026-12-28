@@ -14,7 +14,7 @@ interface NoteViewOptions {
   preview: HTMLElement;
   getEditor: () => MarkWeaveEditor | null;
   onModeChange: (preview: boolean, focus: boolean) => void;
-  onLiterature?: (tab: "translate" | "bilingual" | "pdf" | "clip") => void;
+  onLiterature?: (tab: "translate" | "pdf" | "clip") => void;
 }
 
 function findAncestor(pos: ResolvedPos, type: NodeType): number {
@@ -140,7 +140,6 @@ export class NoteView {
       actions.setAttribute("aria-label", "文献工具");
       for (const [tab, label, caption, icon] of [
         ["translate", "文献翻译与术语校对", "翻译", "Languages"],
-        ["bilingual", "双语 PDF 对照与导出", "双语 PDF 对照与导出", "BookOpen"],
         ["pdf", "PDF 解析", "解析 PDF", "FileScan"],
         ["clip", "网页剪藏", "剪藏", "Globe"],
       ] as const) {

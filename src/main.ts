@@ -125,6 +125,8 @@ import { createTranslationStatus } from "./translation/background";
 import { PaperSources } from "./translation/paper-sources";
 import type { LiteratureInput } from "./translation/dialog";
 import type { EditTarget } from "./translation/edit";
+import type { CorrectionHost } from "./translation/correction";
+import type { PaperAction, PaperOrigin } from "./translation/paper-output";
 import { initializeEmbedding } from "./search/embedding-settings";
 import { locatePassage, type Passage, type SearchDocument } from "./search/passages";
 import { locateQueryRangeInSlice, locateSearchPassage, resolveQueryJumpRange } from "./search/highlight-target";
@@ -239,9 +241,7 @@ import {
   shouldSaveOnChange,
   type AutoSaveSettings,
 } from "./workspace/autosave";
-import {
-  decideParseMode,
-} from "./platform/mineru-mode";
+import { detectParseMode } from "./platform/mineru-mode";
 import { enhanceSettingsDescriptions, type TooltipController } from "./ui/settings-tooltip";
 import { runNativeEditHistory } from "./ui/edit-history";
 import {
@@ -679,7 +679,6 @@ app.innerHTML = `
 
 // 获取界面元素
 const mountEl = document.getElementById("write")!;
-const translationStatus = createTranslationStatus(document.getElementById("translation-status")!, () => assistant?.sync());
 const editorBody = document.getElementById("editor-body-row")!;
 const pdfProofingPane = document.getElementById("pdf-proofing-pane") as HTMLElement | null;
 const backlinksPanel = document.getElementById("backlinks-panel") as HTMLElement | null;
@@ -788,6 +787,27 @@ let activePane: PaneId = "primary";
 let splitPending = false;
 /** 右侧 ProseMirror 挂载点（模板里静态存在，这里提前取到以便早期逻辑引用） */
 let secondaryMountEl: HTMLElement | null = document.getElementById("write-secondary");
+
+const translationCorrections: CorrectionHost = {
+  target(file) {
+    const target = currentEditTarget();
+    const key = (value: string) => value.replace(/\\/g, "/").replace(/^[a-z]:.*/i, v => v.toLowerCase());
+    if (target?.path && key(target.path) === key(file)) return target;
+  },
+  jump(start, text) {
+    noteView?.showNote(false);
+    if (isSourceMode) {
+      sourceEditor.focus();
+      sourceEditor.setSelectionRange(start, start + text.length);
+      sourceEditor.scrollTop = sourceTopForOffset(sourceEditor.value, start);
+    } else {
+      const editor = paneEditorOf(activePane);
+      editor.focus();
+      editor.scrollToMarkdownOffset(start, start + text.length, text);
+    }
+  },
+};
+const translationStatus = createTranslationStatus(document.getElementById("translation-status")!, () => assistant?.sync(), translationCorrections);
 
 /* ---------- 左侧文件列表：目录收纳、折叠状态与拖拽排序 ---------- */
 let docOrganizerState: DocOrganizerState = parseDocOrganizerState(
@@ -4211,16 +4231,7 @@ async function parsePdfWithMineru(pdfPath: string): Promise<DesktopFile | undefi
   try {
     // ---- 预检：决定用哪种方式解析 ----
     // 关键：已经配置好的方式直接使用，不再每次都弹窗询问
-    const [localInfo, loadedKey] = await Promise.all([
-      api.mineruDetectLocal?.() ?? Promise.resolve(undefined),
-      api.mineruLoadKey?.() ?? Promise.resolve(undefined),
-    ]);
-
-    const decision = decideParseMode(mineru.mode, {
-      localReady: Boolean(localInfo?.available),
-      cloudReady: Boolean(loadedKey?.present && loadedKey.apiKey),
-      localDetail: localInfo?.detail,
-    });
+    const { localInfo, decision } = await detectParseMode(api, mineru.mode);
 
     if (decision.action !== "proceed" || !decision.mode) {
       openLinkedOriginal(pdfPath, "", true);
@@ -8060,6 +8071,31 @@ function currentEditTarget(): EditTarget | undefined {
   };
 }
 
+getDesktopAPI()?.onPaperConfirmation?.(async prompt => {
+  const { confirmPaper } = await import("./translation/paper-confirmation");
+  return confirmPaper(prompt);
+});
+
+function translatePaper(source: PaperOrigin | PaperOrigin[], action: PaperAction = "start") {
+  const api = getDesktopAPI();
+  if (!api?.pdf2zh || translationStatus.busy) return;
+  translationStatus.paper(api.pdf2zh, source, action, () => loadMineruSettings().mode, async path => {
+    const existing = findOpenDocumentByPath(documents, path);
+    if (existing) {
+      focusPane(secondaryTabIds.includes(existing.id) ? "secondary" : "primary");
+      switchDocument(existing.id);
+      noteView?.showNote(false);
+      return readDocumentMarkdown(existing);
+    }
+    const result = await api.readFile?.(path);
+    if (!result || !await handleFileOpened(result)) return;
+    focusPane("primary");
+    noteView?.showNote(false);
+    assistant?.translate();
+    return result.content;
+  }, () => openSettingsModal("ai", "pdf"));
+}
+
 async function importAndTranslate() {
   const api = getDesktopAPI();
   if (!api?.saveTranslation) return;
@@ -8068,8 +8104,8 @@ async function importAndTranslate() {
   if (!file || translationStatus.busy) return;
   let imported: DesktopFile | undefined;
   if (isPdfFile(file.path)) {
-    const finish = translationStatus.parsing(extractFileName(file.path));
-    try { imported = await parsePdfWithMineru(file.path); } finally { finish(); }
+    translatePaper(file.path);
+    return;
   } else if (isMarkdownFile(file.path)) {
     const existing = findOpenDocumentByPath(documents, file.path);
     if (existing) {
@@ -8100,10 +8136,24 @@ function literatureInput(pane: PaneId, withSelection: boolean): LiteratureInput 
   const current = readDocumentMarkdown(doc);
   const raw = paperSources.read(doc, current, !!selection?.text);
   const markdown = splitDocumentInk(raw).markdown;
+  const display = raw !== current ? paperSources.firstDisplay(doc, current) : undefined;
   const original = browserOriginals.get(doc.id);
   return {
     id: origin.id, title: origin.title, markdown, selection,
+    display: display ? splitDocumentInk(display).markdown : undefined,
     sourcePath: origin.source,
+    onPaper: api?.pdf2zh ? translatePaper : undefined,
+    onPaperReview: api?.pdf2zh && origin.source ? async (source, mono, dual) => {
+      try {
+        const { checkPaper } = await import("./translation/paper-check");
+        const check = await checkPaper(source, mono);
+        const { viewPaperReview } = await import("./translation/paper-review");
+        if (!translationCorrections.target(origin.source!)) return toast("请切回要检查的译文。", "info");
+        viewPaperReview([{ source, mono, dual, check, file: origin.source }], translationCorrections);
+      } catch (error) {
+        toast(error instanceof Error ? error.message : "检查译文失败。", "error");
+      }
+    } : undefined,
     onBackground: api?.saveTranslation && !translationStatus.busy ? plan => {
       translationStatus.start(origin, plan, api.saveTranslation!, async path => {
         const file = await api.readFile?.(path);

@@ -180,3 +180,26 @@ it("recovers after cancellation or disconnection without accepting a late respon
   expect(translationOutput(review, draft.progress)).toBe("第一行。\n\n另一行。");
   expect(request.mock.calls.map(([t]) => t.text)).toEqual(["First line.", "Another line.", "Another line.", "Another line."]);
 });
+
+it("preserves a complete translation if an explicit retry loses protected values", async () => {
+  const review = prepareReview("We tested 24 devices.", {}, []);
+  const entry = review.entries[0];
+  const draft = blankDraft();
+  draft.progress[entry.key] = remember(entry, { text: "共测试 24 台设备。", review: true, issues: ["请复核"] });
+  const saved = JSON.stringify(draft);
+  await expect(runTranslation({ review, draft, only: entry, request: vi.fn().mockResolvedValue("设备。"),
+    signal: new AbortController().signal, onProgress: vi.fn() })).rejects.toThrow("已保留原译文");
+  expect(JSON.stringify(draft)).toBe(saved);
+});
+
+it("resumes a blank legacy manual checkpoint without replacing nonempty manual work", async () => {
+  const review = prepareReview("First line.\n\nAnother line.", {}, []);
+  const [a,b] = review.entries;
+  const draft = blankDraft();
+  draft.progress[a.key] = remember(a, {text:" ",manual:true,review:false});
+  draft.progress[b.key] = remember(b, {text:"已确认。",manual:true,review:false});
+  const request = vi.fn().mockResolvedValue("第一行。");
+  await runTranslation({review,draft,request,signal:new AbortController().signal,onProgress:vi.fn()});
+  expect(request).toHaveBeenCalledOnce();
+  expect(translationOutput(review, draft.progress)).toBe("第一行。\n\n已确认。");
+});

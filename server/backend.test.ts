@@ -17,16 +17,23 @@ const method = "POST" as const;
 
 test("returns only numeric usage for metered tasks and detects semantic drift in plain translations", async t => {
   const usage = { prompt_tokens: 700, completion_tokens: 64 };
-  const app = createBackend({ ...defaults, fetch: async () =>
-    Response.json({ choices: [{ message: {content:"结果下降了⟦0⟧。"} }], usage:{...usage, private:"hidden"} }) });
+  let calls = 0;
+  const app = createBackend({ ...defaults, fetch: async () => {
+    const content = ++calls === 2 ? JSON.stringify({translations:[{id:0, text:"结果下降了⟦0⟧。"}]}) : "结果下降了⟦0⟧。";
+    return Response.json({ choices: [{ message: {content} }], usage:{...usage, private:"hidden"} });
+  } });
   t.after(() => app.close());
   const task = { text: "The results improved by ⟦0⟧.", terms: [], context: "" };
   const res = await app.inject({ method, headers, url, payload: { task } });
   assert.deepEqual(res.json(), { text:"结果下降了⟦0⟧。", usage });
   const group = await app.inject({method, headers, url:url + "/batch", payload:{tasks:[task]}});
-  assert.deepEqual(group.json(), { texts:[""], usage });
+  assert.deepEqual(group.json(), { texts:["结果下降了⟦0⟧。"], usage });
   const direct = await app.inject({method, headers, url, payload:{text:"The results improved by 20%."}});
-  assert.equal(direct.json().failed,true);
+  assert.equal(direct.json().failed, undefined);
+  assert.equal(direct.json().text, "结果下降了20%。");
+  assert.equal(direct.json().review, true);
+  assert.match(direct.json().issues.join(), /方向/);
+  assert.equal(calls, 3);
 });
 
 test("returns standalone publication identifiers verbatim without a model call", async t => {

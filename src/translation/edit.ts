@@ -2,7 +2,7 @@ import { maskedProse, planDocument, type Segment } from "./document";
 import type { TranslationPlan } from "./job";
 import { localRead, localWrite, prepareReview, readDraft, resultFor } from "./review";
 
-type Pair = { id: string; original: string; text: string };
+type Pair = { id: string; original: string; text: string; review?: boolean; issues?: string[] };
 type Selection = { start: number; end: number };
 export interface EditSource { markdown: string; path?: string; selection?: Selection }
 export interface TextChange { start: number; before: string; after: string }
@@ -14,9 +14,12 @@ export interface EditTarget extends EditSource {
 const alignmentKey = (path: string) => "markweave.pairs.v1." + path.replace(/\\/g, "/").toLowerCase();
 
 export function saveAlignment(path: string, { review, draft }: Pick<TranslationPlan, "review" | "draft">) {
-  const pairs = review.entries.map((entry, i) => ({
-    id: "p" + i, original: maskedProse(entry.part.source), text: maskedProse(resultFor(entry, draft.progress)!.text),
-  }));
+  const pairs = review.entries.flatMap((entry, i) => {
+    const item = resultFor(entry, draft.progress);
+    if (!item || item.failed || item.interrupted || !item.text.trim() || item.text === entry.part.source) return [];
+    return [{ id: "p" + i, original: maskedProse(entry.part.source), text: maskedProse(item.text),
+      ...(item.review ? { review: true, issues: item.issues } : {}) }];
+  });
   return localWrite(alignmentKey(path), pairs);
 }
 
@@ -87,7 +90,7 @@ export function readingPairs(markdown: string, id: string, path?: string) {
     ...localRead(root + ".paper", []), ...draft.corrections]);
   return joinProse(markdown, review.entries.flatMap(e => {
     const result = resultFor(e, draft.progress);
-    if (!result || result.failed || result.review) return [];
+    if (!result || result.failed || result.interrupted || !result.text.trim() || result.text === e.part.source) return [];
     return [{ part: e.part, original: maskedProse(e.part.source), text: clean(result.text) }];
   }));
 }

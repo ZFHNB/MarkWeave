@@ -10,6 +10,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import puppeteer from "puppeteer-core";
 import electron from "electron";
 import { PDFDocument } from "pdf-lib";
+import fontkit from "@pdf-lib/fontkit";
 
 const artifacts = resolve("test-artifacts");
 await mkdir(artifacts, { recursive: true });
@@ -22,11 +23,28 @@ const translated = resolve(folder, "paper-译文 (1).md");
 const exported = resolve(folder, "offline-bilingual.pdf");
 const pdf = resolve(folder, "private.pdf");
 const parsed = resolve(folder, "parsed", "article-1.md");
+const linked = resolve(folder, "parsed", "from-pdf.md");
 const journals = ["Nature", "Journal of Network Systems"];
-const parsedText = '---\nsource_file: ' + JSON.stringify(pdf) + '\n---\n\nUSENIX\n\nISBN 978-1-939133-47-2\n\n'
+const parsedText = '---\nsource_file: ' + JSON.stringify(resolve(folder, "moved.pdf")) + '\n---\n\nUSENIX\n\nISBN 978-1-939133-47-2\n\n'
   + journals.join("\n\n") + "\n\nMore evidence.\n";
 await mkdir(resolve(folder, "parsed"));
-await writeFile(pdf, "%PDF-mock");
+await writeFile(parsed, parsedText);
+const linkedText = '---\nsource_file: "../private.pdf"\n---\n\n# Existing MinerU note\n\nKeep this local edit.\n';
+await writeFile(linked, linkedText);
+const { fixtureZip } = await import("../tests/fixtures/mineru-zip.ts");
+await writeFile(resolve(folder, "output.zip"), fixtureZip([{ name: "full.md", data: "# 这是中文译文\n\n更多证据。\n\nThis complete paragraph has more than fourteen English words and requires a careful manual translation check\n" }]));
+const chineseFont = await readFile("node_modules/@expo-google-fonts/noto-sans-sc/400Regular/NotoSansSC_400Regular.ttf");
+for (const type of ["private", "mono", "dual"]) {
+  const doc = await PDFDocument.create();
+  const page = doc.addPage([type === "dual" ? 800 : 400, 600]);
+  if (type !== "mono") page.drawText("English article", { x: 32, y: 400 });
+  if (type !== "private") {
+    doc.registerFontkit(fontkit);
+    const font = await doc.embedFont(chineseFont, { subset: true });
+    page.drawText("这是中文译文", { font, size: 12, x: type === "dual" ? 432 : 32, y: 400 });
+  }
+  await writeFile(resolve(folder, type + ".pdf"), await doc.save());
+}
 const rows = [
   ["Language models", "语言模型"],
   ["The first generated unit is short.", "模型输出的首个令牌很短。"],
@@ -53,7 +71,7 @@ await cp(process.argv[2] || "dist", resolve(folder, "dist"), { recursive: true }
 // Drive the native menu in this isolated window, substituting the chooser and cloud parser.
 const entry = resolve(folder, "fixture.cjs");
 await writeFile(entry, `
-const { app, dialog, Menu, ipcMain } = require("electron");
+const { app, dialog, Menu } = require("electron");
 app.setPath("userData", ${JSON.stringify(profile)});
 let selectedSource = ${JSON.stringify(source)};
 dialog.showOpenDialog = async (_win, options) => ({
@@ -65,6 +83,14 @@ app.on("browser-window-created", (_, win) => {
     else event.preventDefault();
   });
   win.webContents.on("console-message", ({ message }) => {
+    if (message === "test-linked") {
+      selectedSource = ${JSON.stringify(linked)};
+      Menu.getApplicationMenu().getMenuItemById("import-translate").click();
+    }
+    if (message === "test-parsed") {
+      selectedSource = ${JSON.stringify(parsed)};
+      Menu.getApplicationMenu().getMenuItemById("import-translate").click();
+    }
     if (message === "test-pdf") {
       selectedSource = ${JSON.stringify(pdf)};
       Menu.getApplicationMenu().getMenuItemById("import-translate").click();
@@ -73,16 +99,56 @@ app.on("browser-window-created", (_, win) => {
     if (message === "test-reopen") Menu.getApplicationMenu().getMenuItemById("open-file").click();
   });
 });
+const fs = require("node:fs");
+const path = require("node:path");
+const assert = require("node:assert/strict");
+process.env.MINERU_TOKEN = "mock-only";
+const counts = { sent: 0, uploaded: 0 };
+fs.writeFileSync(path.join(__dirname, "counts.json"), JSON.stringify(counts));
+function record(key) {
+  counts[key]++;
+  fs.writeFileSync(path.join(__dirname, "counts.json"), JSON.stringify(counts));
+  return counts[key];
+}
+dialog.showMessageBox = async () => { throw Error("Unexpected native confirmation"); };
+const taskId = "12345678-1234-1234-1234-123456789abc";
+let stem;
+const load = name => fs.readFileSync(path.join(__dirname, name));
+const localFetch = global.fetch;
+global.fetch = async (url, options = {}) => {
+  const route = new URL(url).pathname;
+  if (new URL(url).hostname === "127.0.0.1" && route === "/v1/chat/completions") return localFetch(url, options);
+  if (route === "/health") return Response.json({ version: "4.3.6", status: "ok", engines: ["pdf2zh_next"], chatProviders: ["hymt-local"] });
+  if (route === "/translate") {
+    const data = JSON.parse(options.body);
+    assert(data.fileName.startsWith("mw-"));
+    assert(Buffer.from(data.fileContent, "base64").equals(load("private.pdf")));
+    stem = data.fileName.slice(0, -4);
+    record("sent");
+    return Response.json({ status: "accepted", taskId });
+  }
+  if (route === "/api/history") return Response.json({ history: [{ taskId, service: "hymt-local", engine: "pdf2zh_next",
+    status: "success", fileList: [stem + ".LR_dual.pdf", stem + ".mono.pdf"] }] });
+  if (route.startsWith("/translatedFile/")) return new Response(load(route.endsWith(".mono.pdf") ? "mono.pdf" : "dual.pdf"));
+  if (route.endsWith("/file-urls/batch")) {
+    assert.equal(options.headers.Authorization, "Bearer mock-only");
+    assert.equal(JSON.parse(options.body).language, "ch");
+    assert.equal(JSON.parse(options.body).files[0].name, "translated.pdf");
+    return Response.json({ code: 0, data: { batch_id: "fixture", file_urls: ["https://fixture.test/only-mono"] } });
+  }
+  if (route === "/only-mono") {
+    assert.equal(options.method, "PUT");
+    assert(load("mono.pdf").equals(options.body));
+    record("uploaded");
+    return new Response("");
+  }
+  if (route.endsWith("/extract-results/batch/fixture")) return Response.json({
+    code: 0, data: { extract_result: [{ state: "done", full_zip_url: "https://fixture.test/output.zip" }] }
+  });
+  if (route === "/output.zip") return new Response(load("output.zip"));
+  throw Error("Unexpected route " + route);
+};
 require("./electron/main.cjs");
-for (const name of ["mineru:detect-local", "mineru:load-key", "mineru:parse-cloud"]) ipcMain.removeHandler(name);
-ipcMain.handle("mineru:detect-local", async () => ({ available: false }));
-ipcMain.handle("mineru:load-key", async () => ({ present: true, apiKey: "mock-only" }));
-ipcMain.handle("mineru:parse-cloud", async (_event, payload) => {
-  if (payload.language !== "en" || payload.pdfPath !== ${JSON.stringify(pdf)}) throw Error("Unexpected PDF or language");
-  const path = ${JSON.stringify(parsed)};
-  await require("node:fs/promises").writeFile(path, ${JSON.stringify(parsedText)}, { flag: "wx" });
-  return { ok: true, path };
-});
 `);
 const calls = [], errors = [];
 const server = createServer(async (req, res) => {
@@ -150,8 +216,11 @@ try {
   await page.evaluate(() => console.log("test-import"));
   await page.waitForSelector(".mw-translation-tab .mw-lit-article");
   assert.equal(calls.length, 0);
+  assert.equal(await page.$eval(".mw-translation-tab .mw-lit-options", el => el.open), false);
+  await page.click(".mw-translation-tab .mw-lit-options > summary");
   await page.select('.mw-translation-tab [aria-label="文章类型"]', "技术文档");
   await page.type('.mw-translation-tab [aria-label="专业方向"]', "专业翻译");
+  await page.click(".mw-translation-tab .mw-lit-options > summary");
   await page.click(".mw-translation-tab .mw-lit > .mw-lit-check input");
   await page.screenshot({ path: resolve(artifacts, "translation-tab.png") });
   await click("开始全文翻译");
@@ -197,6 +266,7 @@ try {
   }
   await writeFile(comparison, await booklet.save());
   const callsBeforeComparison = calls.length;
+  await page.click(".mw-translation-tab details:not(:has(.mw-proofread)) > summary");
   await click("双语 PDF 对照与导出");
   await (await page.waitForSelector('[aria-label="选择对照 PDF"]')).uploadFile(comparison);
   await page.waitForSelector('.mw-bilingual canvas[data-page="1"]');
@@ -240,9 +310,23 @@ try {
       assert.ok(content.items.map(t => t.str).join("").includes(phrase), "missing selectable " + phrase);
     }
   } finally { await output.destroy(); }
+  // Selecting a converted note and its source together queues only one PDF.
+  await page.evaluate(() => Array.from(document.querySelectorAll('.mw-lit-overlay nav button'))
+    .find(b => b.textContent.trim() === "批量翻译").click());
+  const batch = await page.waitForSelector('[aria-label="批量选择文献"]');
+  await batch.uploadFile(linked);
+  const queue = ".mw-lit-queue > fieldset p";
+  await page.waitForFunction(sel => document.querySelector(sel)?.textContent.includes("private.pdf"), {}, queue);
+  const prior = await page.$eval(queue, el => el.textContent);
+  assert.equal(prior, "待翻译 · private.pdf");
+  assert.equal(await page.$(".mw-lit-queue .mw-lit-files"), null);
+  await batch.uploadFile(pdf, linked, comparison);
+  await page.waitForFunction(sel => document.querySelector(sel)?.textContent.includes("comparison.pdf"), {}, queue);
+  assert.equal(await page.$eval(queue, el => el.textContent), "待翻译 · private.pdf、comparison.pdf");
+  assert.equal(await page.$(".mw-lit-queue .mw-lit-files"), null);
   await page.click(".mw-lit-overlay .ty-modal-close");
   assert.equal(calls.length, callsBeforeComparison);
-  console.log("Passed offline PDF matching, sync, paired search, reversal and searchable alternating-page export");
+  console.log("Passed offline PDF matching, sync, paired search, reversal, searchable export and linked Markdown batch deduplication");
   const before = await md();
   assert.equal(await page.evaluate(() => {
     const range = window.__MARKWEAVE_EDITOR__.editTarget(() => true).selection;
@@ -250,6 +334,7 @@ try {
   }), 0, "the initial front matter node is not a text selection");
   const instruction = "把讲模型输出的第二段里的‘令牌’改成‘词元’，保留身份认证段的译法";
   await page.waitForSelector(".mw-proofread textarea");
+  await page.click(".mw-translation-tab details:has(.mw-proofread) > summary");
   await page.type(".mw-proofread textarea", instruction);
   await click("预览修改");
   await page.waitForSelector(".mw-proofread del");
@@ -333,29 +418,112 @@ try {
   await checkAssets();
   assert.doesNotMatch(JSON.stringify(calls), /private|Different draft|\.png|\.json|\.pdf|source_file|graph TD/);
   assert.ok(calls.filter(c => c.text).every(c => c.articleType === "技术文档" && c.context === "专业翻译"));
-  // The parser can choose another folder and deduplicate the filename. Only use its returned path.
   const priorCalls = calls.length;
-  const importPdf = async () => {
-    await page.evaluate(() => console.log("test-pdf"));
-    await page.waitForSelector(".mw-pdf-file");
+  const counts = async () => JSON.parse(await readFile(resolve(folder, "counts.json"), "utf8"));
+  const importPdf = () => page.evaluate(() => {
+    localStorage.setItem("markweave_mineru", JSON.stringify({ mode: "local" }));
+    console.log("test-pdf");
+  });
+  const prompt = ".mw-paper-confirm";
+  const allow = prompt + " .ty-btn-primary";
+  const cancel = prompt + ' [data-action-index="0"]';
+  const ask = async title => {
+    await page.waitForFunction((selector, title) => document.querySelector(selector + " .ty-modal-title")?.textContent === title, {}, prompt, title);
+    assert.equal(await page.$eval(prompt + " .mw-paper-file strong", node => node.textContent), "private.pdf");
+    assert.ok(await page.$eval(cancel, b => b === document.activeElement));
   };
   await importPdf();
-  await page.click(".ty-modal-overlay:has(.mw-pdf-file) .ty-modal-close");
-  await page.waitForSelector(".mw-pdf-file", { hidden: true });
+  await ask("全文翻译");
+  await page.keyboard.press("Escape");
   await page.waitForFunction(() => document.querySelector("#translation-status").hidden);
-  await assert.rejects(readFile(parsed), { code: "ENOENT" });
+  assert.deepEqual(await counts(), { sent: 0, uploaded: 0 });
+  // Open an already-converted article in a different directory. The note
+  // has a relative source_file and no PDF matching its own name.
+  await page.evaluate(() => console.log("test-linked"));
+  await page.waitForFunction(() => document.title.includes("from-pdf.md") && !!document.querySelector(".mw-lit-paper"));
+  await click("开始全文翻译");
+  await ask("全文翻译");
+  await page.click(allow);
+  await ask("保存翻译成果");
+  const saveButton = ".mw-output .ty-modal-footer .ty-btn-primary:not(:disabled)";
+  await page.waitForSelector(saveButton);
+  assert.equal(await page.$eval(".mw-output bdi", n => n.innerText), resolve(folder, "parsed"));
+  assert.match(await page.$eval(".mw-output [role=status]", n => n.textContent), /云端/);
+  await page.click(".mw-output [value=columns]");
+  await page.click(saveButton);
+  await ask("使用 MinerU 云端解析");
+  await page.click(cancel);
+  for (const format of ["双语对照", "单列对照", "中文"]) {
+    const bytes = await readFile(resolve(folder, "parsed", "private-" + format + ".pdf"));
+    assert.equal((await PDFDocument.load(bytes)).getPageCount(), 1);
+  }
+  await page.waitForFunction(() => document.querySelector("#translation-status").textContent.includes("已保留中文 PDF"));
+  assert.deepEqual(await counts(), { sent: 1, uploaded: 0 });
   await importPdf();
-  await page.click(".ty-modal-overlay:has(.mw-pdf-file) .ty-btn-primary");
+  await ask("保存翻译成果");
+  await page.waitForSelector(saveButton);
+  assert.equal(await page.$eval(".mw-output bdi", n => n.innerText), folder);
+  await page.click(saveButton);
+  await ask("使用 MinerU 云端解析");
+  await page.click(allow);
+  await page.waitForFunction(() => document.title.includes("private-译文.md") &&
+    document.querySelector("#translation-status").textContent.includes("译文已打开"));
+  assert.deepEqual(await counts(), { sent: 1, uploaded: 1 });
+  assert.equal(await readFile(linked, "utf8"), linkedText);
+  const imported = await readFile(resolve(folder, "private-译文.md"), "utf8");
+  assert.ok(imported.includes(JSON.stringify(pdf)) && imported.includes("这是中文译文"));
+  await click("查看疑点");
+  await page.waitForSelector(".mw-review .mw-issue");
+  await page.evaluate(() => Array.from(document.querySelectorAll(".mw-issue button"))
+    .find(b => b.textContent === "直接修改").click());
+  const quick = '[aria-label="修订译文"]';
+  assert.match(await page.$eval(quick, el => el.value), /translation check$/);
+  await page.$eval(quick, el => { el.value = "人工校订了这个段落。"; });
+  await page.click(".mw-correction .ty-btn-primary");
+  await page.waitForFunction(() => window.__MARKWEAVE_EDITOR__.getMarkdown().includes("人工校订了这个段落"));
+  assert.doesNotMatch(await md(), /translation check/);
+  await shortcut("z");
+  await page.waitForFunction(() => window.__MARKWEAVE_EDITOR__.getMarkdown().includes("translation check"));
+  assert.equal(await readFile(linked, "utf8"), linkedText);
+  console.log("Passed inline correction of a flagged paragraph and undo, original untouched.");
+  await page.waitForSelector(".mw-lit-paper");
+  for (const label of ["英文原文", "中文 PDF", "双语 PDF"]) {
+    await page.evaluate(label => Array.from(document.querySelectorAll(".mw-lit-paper button"))
+      .find(b => b.textContent === label).click(), label);
+    await page.waitForSelector(".mw-paper-frame");
+    const url = await page.$eval(".mw-paper-frame", frame => decodeURIComponent(frame.src));
+    assert.ok(url.endsWith(label === "英文原文" ? "private.pdf" : label === "中文 PDF" ? "mono.pdf" : "dual.pdf"));
+    await page.click(".ty-modal-overlay:has(.mw-paper-frame) .ty-modal-close");
+  }
+  assert.equal(calls.length, priorCalls);
+  console.log("Passed PDF2zh consent, recovery after declining cloud, mono-only Chinese parse and three PDF previews.");
+  // A separate, pre-existing text-only article still supports the manual review workflow.
+  await page.evaluate(() => console.log("test-parsed"));
   const consent = ".mw-translation-tab .mw-lit > .mw-lit-check input";
   await page.waitForSelector(consent);
   assert.equal(await page.$eval(consent, box => box.checked), false);
   assert.equal(calls.length, priorCalls);
   await page.click(consent);
   await click("开始全文翻译");
+  await page.waitForFunction(() => document.title.includes("article-1-译文.md") &&
+    document.querySelector("#translation-status").textContent.includes("查看疑点"));
+  assert.equal(calls.length, priorCalls + 7); // Each journal gets one retry and one short repair.
+  const firstOutput = resolve(folder, "parsed", "article-1-译文.md");
+  const firstText = await readFile(firstOutput, "utf8");
+  assert.ok(firstText.startsWith(parsedText.replace("More evidence.", "更多证据。")));
+  assert.match(firstText, /含保留的原文/);
+  await click("查看疑点");
+  await page.waitForSelector(".mw-lit-notices");
+  assert.equal(await page.$$eval(".mw-lit-notices details", rows => rows.length), 2);
+  await page.click(".mw-lit-notices summary");
+  assert.match(await page.$eval(".mw-lit-notices", el => el.innerText), /未检测到中文译文/);
+  await page.click(".ty-modal-overlay:has(.mw-lit-notices) .ty-modal-close");
+  await click("关闭");
+  await page.evaluate(() => Array.from(document.querySelectorAll("#tab-strip .ty-tab"))
+    .find(el => el.innerText.includes("article-1.md")).click());
   await page.waitForSelector(".mw-lit-failed summary");
-  assert.equal(calls.length, priorCalls + 5); // 2 journal names retried once, 1 sentence, 0 identifiers.
   assert.ok(calls.slice(priorCalls).every(c => [...journals, "More evidence."].includes(c.text)));
-  await assert.rejects(readFile(resolve(folder, "parsed", "article-1-译文.md")), { code: "ENOENT" });
+  assert.equal(await readFile(firstOutput, "utf8"), firstText);
   await page.click(".mw-lit-failed summary");
   const original = ".mw-lit-failed textarea[readonly]";
   assert.equal(await page.$eval(original, el => el.value), journals[0]);
@@ -377,19 +545,20 @@ try {
   assert.match(draftExport.name, /-校订稿\.md$/);
   assert.ok(draftExport.text.startsWith(parsedText.replace("More evidence.", "更多证据。")));
   assert.match(draftExport.text, /## 校订清单[\s\S]*共 2 段保留英文原文/);
-  assert.equal(calls.length, priorCalls + 5);
-  await assert.rejects(readFile(resolve(folder, "parsed", "article-1-译文.md")), { code: "ENOENT" });
+  assert.equal(calls.length, priorCalls + 7);
+  assert.equal(await readFile(firstOutput, "utf8"), firstText);
   await click("保留原文");
   await page.waitForFunction((sel, name) => document.querySelector(sel)?.value === name, {}, original, journals[1]);
   await page.type(".mw-lit-failed textarea:not([readonly])", journals[1]);
   await click("确认本段译文");
   await page.waitForSelector(".mw-lit-failed", { hidden: true });
-  await click("保存并打开译文");
-  await page.waitForFunction(() => document.title.includes("article-1-译文.md"));
+  await click("打开译文");
+  await page.waitForFunction(() => document.title.includes("article-1-译文 (1).md"));
   assert.equal(await readFile(parsed, "utf8"), parsedText);
-  assert.equal(await readFile(resolve(folder, "parsed", "article-1-译文.md"), "utf8"),
+  assert.equal(await readFile(firstOutput, "utf8"), firstText);
+  assert.equal(await readFile(resolve(folder, "parsed", "article-1-译文 (1).md"), "utf8"),
     parsedText.replace("More evidence.", "更多证据。"));
-  assert.equal(calls.length, priorCalls + 5);
+  assert.equal(calls.length, priorCalls + 7);
   assert.doesNotMatch(JSON.stringify(calls.at(-1)), /private|\.pdf|source_file/);
   assert.deepEqual(errors, []);
   console.log("Passed Electron MD and PDF import, separate consents, translation tab, pause/resume across tabs, sibling save, assets, proofread preview, stale revisions, source selection, undo, redo, save and reopen.");

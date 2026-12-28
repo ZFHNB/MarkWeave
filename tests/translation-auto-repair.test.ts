@@ -130,6 +130,8 @@ it("checks meaning again after reassembling the protected markers", async () => 
   const request = vi.fn().mockResolvedValueOnce("漏译").mockResolvedValueOnce(
     JSON.stringify({slots:[{id:0,text:"分数从"},{id:1,text:"增加到"}]}));
   const result = await translateSegment(p,request,signal);
-  expect(result.failed).toBe(true);
+  expect(result.failed).toBeUndefined();
+  expect(result.text).toContain("分数从2增加到5");
+  expect(result.review).toBe(true);
   expect(result.issues?.join()).toContain("否定");
 });

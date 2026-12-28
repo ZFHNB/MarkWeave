@@ -14,14 +14,14 @@ const key = "test-paper.document";
 const host = document.createElement("div");
 let root: ReturnType<typeof createRoot>;
 const button = (label: string) => Array.from(host.querySelectorAll("button")).find(b => b.textContent === label)!;
-function show(source: string, draft: Draft, compact = true, modelLabel?: string) {
+function show(source: string, draft: Draft, compact = true, modelLabel?: string, onCreate = vi.fn()) {
   localStorage.setItem(key, JSON.stringify(draft));
   const onDownload = vi.fn();
   document.body.appendChild(host);
   root = createRoot(host);
   flushSync(() => root.render(createElement(TranslationPanel, {
     source, storageKey: key, paperKey: "test-paper", localHints: [], modelLabel,
-    signal: new AbortController().signal, onCreate: vi.fn(), onDownload,
+    signal: new AbortController().signal, onCreate, onDownload,
     onBusy: vi.fn(), compact,
   })));
   return onDownload;
@@ -29,8 +29,22 @@ function show(source: string, draft: Draft, compact = true, modelLabel?: string)
 afterEach(() => {
   root?.unmount();
   host.remove();
+  document.querySelector(".mw-lit-complete")?.remove();
   localStorage.clear();
   vi.clearAllMocks();
+});
+
+it.each([true, false])("opens a single result offline without model consent (compact %s)", compact => {
+  const source = "First example.\n\nAnother result.";
+  const draft = blankDraft();
+  const [a, b] = prepareReview(source, draft.options, []).entries;
+  draft.progress[a.key] = remember(a, { text: "示例。", manual: true, review: false });
+  draft.progress[b.key] = remember(b, { text: b.part.source, failed: true, review: true, suggestion: "错误候选。" });
+  const create = vi.fn();
+  show(source, draft, compact, undefined, create);
+  button("打开译文").click();
+  expect(create).toHaveBeenCalledWith(expect.stringContaining("示例。\n\nAnother result."));
+  expect(translator).not.toHaveBeenCalled();
 });
 
 it("identifies a failed cell in both the sidebar and checklist without exporting the rejected reply", async () => {
@@ -105,7 +119,7 @@ it("repairs exact retained sentences only after opt-in, keeping the surrounding 
   expect(action.disabled).toBe(true);
   expect(host.textContent).toContain("保留了 2 处英文原句");
   expect(translator).not.toHaveBeenCalled();
-  flushSync(() => host.querySelector<HTMLInputElement>("details input[type=checkbox]")!.click());
+  flushSync(() => host.querySelector<HTMLInputElement>("details.mw-lit-failed details input[type=checkbox]")!.click());
   flushSync(() => action.click());
   await vi.waitFor(() => expect(host.textContent).toContain("已补译 1 处"));
   expect(request.mock.calls.map(([task]) => task.text)).toEqual([tail, other, other]);
@@ -126,19 +140,85 @@ it("fills six outstanding paragraphs in one consented action without opening the
   const request = vi.fn().mockResolvedValue("需要更多证据。");
   vi.mocked(translator).mockResolvedValueOnce(request);
   const download = show(source,draft,true,"test model");
-  const start = button("自动补译剩余 6 段");
+  const start = button("补译 6 段");
   const manual = host.querySelector<HTMLDetailsElement>(".mw-lit-failed")!;
   expect(manual.open).toBe(false);
-  expect(start.compareDocumentPosition(manual) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(manual.contains(start)).toBe(true);
+  expect(button("打开译文").disabled).toBe(false);
+  manual.open = true;
   expect(start.disabled).toBe(true);
   expect(translator).not.toHaveBeenCalled();
-  flushSync(() => host.querySelector<HTMLInputElement>(":scope > label.mw-lit-check input")!.click());
+  flushSync(() => manual.querySelector<HTMLInputElement>(":scope > label.mw-lit-check input")!.click());
   expect(start.disabled).toBe(false);
   flushSync(() => start.click());
-  await vi.waitFor(() => expect(host.textContent).toContain("已完成 8 段"));
+  await vi.waitFor(() => expect(host.textContent).toContain("已译 8 段"));
   expect(request).toHaveBeenCalledTimes(6);
   expect(request.mock.calls.every(([task]) => task.text === "More evidence is required.")).toBe(true);
   expect(host.querySelector(".mw-lit-failed")).toBeNull();
   button("下载 Markdown").click();
   expect(download.mock.calls[0][0]).toMatch(/^人工确认。\n\n已有译文。/);
+});
+
+it("auto-opens one result after consent and keeps a semantic notice when it is dismissed", async () => {
+  const request = vi.fn().mockResolvedValue("我们提高了成本。");
+  vi.mocked(translator).mockResolvedValueOnce(request);
+  const create = vi.fn();
+  show("We did not increase the cost.", blankDraft(), false, "test model", create);
+  const options = host.querySelector<HTMLDetailsElement>(".mw-lit-options")!;
+  expect(options.open).toBe(false);
+  expect(options.querySelector('[aria-label="文章类型"]')).toBeTruthy();
+  expect(options.querySelector('[aria-label="专业方向"]')).toBeTruthy();
+  const consent = host.querySelector<HTMLInputElement>(":scope > label.mw-lit-check input")!;
+  expect(consent.parentElement?.textContent).toMatch(/本篇.*test model.*费用/);
+  expect(button("开始全文翻译").disabled).toBe(true);
+  expect(translator).not.toHaveBeenCalled();
+  flushSync(() => consent.click());
+  flushSync(() => button("开始全文翻译").click());
+  await vi.waitFor(() => expect(create).toHaveBeenCalledOnce());
+  expect(create).toHaveBeenCalledWith("我们提高了成本。");
+  const stored = localStorage.getItem(key);
+  expect(stored).toContain("否定");
+  const [view, close] = document.querySelectorAll<HTMLButtonElement>(".mw-lit-complete button");
+  view.click();
+  expect(document.querySelector(".mw-lit-notices summary")?.textContent).toContain("建议复核");
+  expect(document.querySelector(".mw-lit-notices")?.textContent).toContain("否定");
+  document.querySelector<HTMLButtonElement>(".ty-modal-close")!.click();
+  close.click();
+  expect(document.querySelector(".mw-lit-complete")).toBeNull();
+  expect(localStorage.getItem(key)).toBe(stored);
+  expect(request).toHaveBeenCalledOnce();
+});
+
+it("pauses before opening a note and resumes only the unsaved part", async () => {
+  const request = vi.fn().mockResolvedValueOnce("第一行。")
+    .mockImplementationOnce((_task, _retry, signal: AbortSignal) =>
+      new Promise(resolve => signal.addEventListener("abort", () => resolve("过期。"), {once:true})))
+    .mockResolvedValueOnce("第二行。");
+  vi.mocked(translator).mockResolvedValueOnce(request).mockResolvedValueOnce(request);
+  const create = vi.fn();
+  show("First line.\n\nAnother line.", blankDraft(), false, "test model", create);
+  flushSync(() => host.querySelector<HTMLInputElement>(":scope > label.mw-lit-check input")!.click());
+  flushSync(() => button("开始全文翻译").click());
+  await vi.waitFor(() => expect(request).toHaveBeenCalledTimes(2));
+  flushSync(() => button("暂停翻译").click());
+  await vi.waitFor(() => expect(host.textContent).toContain("已暂停"));
+  expect(create).not.toHaveBeenCalled();
+  expect(localStorage.getItem(key)).not.toContain("过期");
+  flushSync(() => button("继续翻译").click());
+  await vi.waitFor(() => expect(create).toHaveBeenCalledOnce());
+  expect(request.mock.calls.map(([task]) => task.text)).toEqual(["First line.", "Another line.", "Another line."]);
+  expect(create).toHaveBeenCalledWith("第一行。\n\n第二行。");
+});
+
+it("offers repair without opening an all-failed result", async () => {
+  const request = vi.fn().mockResolvedValue("缺少数字。");
+  vi.mocked(translator).mockResolvedValueOnce(request);
+  const create = vi.fn();
+  show("We tested 24 devices.", blankDraft(), false, "test model", create);
+  flushSync(() => host.querySelector<HTMLInputElement>(":scope > label.mw-lit-check input")!.click());
+  flushSync(() => button("开始全文翻译").click());
+  await vi.waitFor(() => expect(host.textContent).toContain("未生成可用译文"));
+  expect(button("补译 1 段")).toBeTruthy();
+  expect(create).not.toHaveBeenCalled();
+  expect(button("打开译文")).toBeUndefined();
 });

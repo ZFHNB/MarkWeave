@@ -5,23 +5,34 @@ type DocumentRef = { id: string; filePath?: string };
 type SessionDocument = DocumentRef & { content: string; savedContent?: string; dirty: boolean; format?: "mw" };
 
 export class PaperSources {
-  private originals = new Map<string, { path?: string; raw: string; rendered: string }>();
+  private originals = new Map<string, { path?: string; raw: string; firstDisplay: string; rendered: string }>();
 
   loaded(doc: DocumentRef, raw: string, rendered: string) {
     if (raw === rendered) this.forget(doc.id);
-    else this.originals.set(doc.id, { path: doc.filePath, raw, rendered });
+    else this.originals.set(doc.id, { path: doc.filePath, raw, firstDisplay: rendered, rendered });
   }
 
   // Tab switches may serialize the previous display a second time. Carry
   // the original forward only if the input equals the last exact display.
   redisplayed(doc: DocumentRef, input: string, rendered: string) {
-    this.loaded(doc, this.read(doc, input, false), rendered);
+    const original = this.match(doc, input);
+    if (original) original.rendered = rendered;
+    else this.loaded(doc, input, rendered);
+  }
+
+  private match(doc: DocumentRef, current: string) {
+    const original = this.originals.get(doc.id);
+    if (original && original.path === doc.filePath && original.rendered === current) return original;
   }
 
   read(doc: DocumentRef, current: string, selected: boolean) {
-    const original = this.originals.get(doc.id);
-    if (selected || !original || original.path !== doc.filePath || original.rendered !== current) return current;
-    return original.raw;
+    return selected ? current : this.match(doc, current)?.raw ?? current;
+  }
+
+  // Legacy checkpoints can be keyed to the very first serialization.
+  // Later display passes may add another escape, even on an untouched tab.
+  firstDisplay(doc: DocumentRef, current: string) {
+    return this.match(doc, current)?.firstDisplay;
   }
 
   // Reopening a clean tab must start from the same Markdown as opening its

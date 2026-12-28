@@ -2,6 +2,15 @@
 
 const { contextBridge, ipcRenderer, webUtils } = require("electron");
 
+let paperConfirmation;
+ipcRenderer.on("pdf2zh:confirm", async (event, prompt) => {
+  const port = event.ports[0];
+  if (!port) return;
+  try { port.postMessage(await paperConfirmation?.(prompt) ?? "cancel"); }
+  catch { port.postMessage("cancel"); }
+  finally { port.close(); }
+});
+
 contextBridge.exposeInMainWorld("markweave", {
   isDesktop: true,
   titleBar: process.platform === "win32" ? {
@@ -14,6 +23,10 @@ contextBridge.exposeInMainWorld("markweave", {
     },
   } : undefined,
   openFile: (options) => ipcRenderer.invoke("file:open-dialog", options),
+  pdf2zh: (action, file, mode) => ipcRenderer.invoke("pdf2zh:task", action, file, mode),
+  onPaperConfirmation: callback => {
+    if (!paperConfirmation && typeof callback === "function") paperConfirmation = callback;
+  },
   saveTranslation: (payload) => ipcRenderer.invoke("file:save-translation", payload),
   /**
    * 取拖入文件的磁盘路径。
@@ -69,7 +82,7 @@ contextBridge.exposeInMainWorld("markweave", {
   getStorageConfig: () => ipcRenderer.invoke("storage:get-config"),
   setStorageConfig: (patch) => ipcRenderer.invoke("storage:set-config", patch),
   openStorageDirectory: (dir) => ipcRenderer.invoke("storage:open-dir", dir),
-  chooseDirectory: () => ipcRenderer.invoke("dialog:choose-directory"),
+  chooseDirectory: (purpose, initial) => ipcRenderer.invoke("dialog:choose-directory", purpose, initial),
   detectPandoc: () => ipcRenderer.invoke("pandoc:detect"),
   startModelRequest: (request) => ipcRenderer.invoke("ai-model:start", request),
   readModelResponse: (id) => ipcRenderer.invoke("ai-model:read", id),

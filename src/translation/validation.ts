@@ -1,5 +1,5 @@
-import type { Lock, Segment, Task } from "./document.ts";
-import { checkMeaning } from "./quality.ts";
+import type { Lock, Result, Segment, Task } from "./document.ts";
+import { checkMeaning, matchesLegacyNegation } from "./quality.ts";
 
 export const marker = /⟦\d+⟧/g;
 
@@ -161,24 +161,51 @@ export function integrityIssue(task: Task, output: string, forReview = false): s
   if (copiedEnglish(task, output)) return copiedEnglishIssue;
 }
 
+// A model may spell out the only glossary term instead of its marker.
+// Re-mask one exact, unique Chinese target. This cannot replace a number,
+// formula, citation, link, unknown marker or a second protected span.
+export function maskSpelledTerm(task: Task, output: string) {
+  if (task.terms.length !== 1 || /[⟦⟧]/.test(output)) return output;
+  const term = task.terms[0];
+  const ids = task.text.match(marker);
+  if (ids?.length !== 1 || ids[0] !== term.id || !/^\p{Script=Han}{2,}$/u.test(term.target) ||
+      term.target === term.source || output.indexOf(term.target) !== output.lastIndexOf(term.target)) return output;
+  return output.replace(term.target, term.id);
+}
+
+// Only loss of integrity should trigger another request. The client checks
+// meaning on the masked reply, including replies received through the batch API.
 export function validTranslation(task: Task, output: string): boolean {
   if (task.verbatim) return output === task.text;
-  return !integrityIssue(task, output) && !checkMeaning(task.text, output).length;
+  return !integrityIssue(task, output);
 }
 
 // Prior builds stored a restored candidate only after structural checks. Re-mask
 // exact matches locally. Never guess at missing, duplicated or ambiguous values.
-export function rechecked(part: Segment, candidate: string) {
-  if (!part.task || /[⟦⟧]/.test(candidate) || part.locks.length > 64) return false;
+export function recheckSuggestion(part: Segment, candidate: string, reasons?: string[]): Result | undefined {
+  if (!part.task || /[⟦⟧]/.test(candidate) || part.locks.length > 64) return;
   const pending = new Map<string, Lock[]>();
   for (const lock of part.locks) {
-    if (!lock.target || lock.review || (lock.literal && !part.task.quantities?.includes(lock.id))) return false;
+    if (!lock.target || lock.review || (lock.literal && !part.task.quantities?.includes(lock.id))) return;
     const set = pending.get(lock.target) ?? [];
-    if (set.some(l => l.source !== lock.source || l.sense !== lock.sense)) return false;
+    if (set.some(l => l.source !== lock.source || l.sense !== lock.sense)) return;
     set.push(lock);
     pending.set(lock.target,set);
   }
-  if (!pending.size) return validTranslation(part.task,candidate);
+  // An unlabeled suggestion might have been a reordered term candidate or a
+  // mixed draft. Require the original warning evidence to recover flagged prose.
+  const task = part.task;
+  function accept(masked: string): Result | undefined {
+    if (!validTranslation(task, masked)) return;
+    const issues = checkMeaning(task.text, masked);
+    if (issues.length) {
+      if (!reasons || reasons.length !== issues.length || !issues.every(s => reasons.includes(s))) return;
+      return { text: candidate, review: true, recovered: true, issues };
+    }
+    if (!pending.size && !matchesLegacyNegation(task.text, candidate)) return;
+    return { text: candidate, review: false, recovered: true };
+  }
+  if (!pending.size) return accept(candidate);
   const words = [...pending.keys()].sort((a,b) => b.length - a.length)
     .map(s => s.replace(/[.*+?^\x24{}()|[\]\\]/g, "\\$&"));
   let ambiguous = false;
@@ -189,5 +216,9 @@ export function rechecked(part: Segment, candidate: string) {
     }
     return id ?? word;
   });
-  return !ambiguous && [...pending.values()].every(items => !items.length) && validTranslation(part.task,masked);
+  if (!ambiguous && [...pending.values()].every(items => !items.length)) return accept(masked);
+}
+
+export function rechecked(part: Segment, candidate: string) {
+  return !!recheckSuggestion(part, candidate);
 }

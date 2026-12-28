@@ -5,6 +5,7 @@ import { useUiStore } from "../../store/uiStore";
 import { Button } from "../ui/Button";
 import { connectedModel, download, literatureId, type LiteratureInput } from "../../../../translation/dialog";
 import { TranslationPanel } from "../../../../translation/translation-panel";
+import { PaperPanel } from "../../../../translation/pdf2zh";
 import { requestEdit, type Connection } from "../../../../translation/client";
 import { createEditRequest, hasAlignment, parseEdits, type EditTarget, type Proposal } from "../../../../translation/edit";
 import "./translation-tab.css";
@@ -25,15 +26,17 @@ export function TranslationTab({ host }: { host: TranslationHost }) {
       <strong title={input?.title}>{input?.title || "当前文献"}</strong>
       <Button size="sm" icon={<FilePlus2 size={14}/>} disabled={busy} onClick={host.importFile}>导入文献</Button>
     </header>
-    {input ? <Paper key={input.id + "|" + input.sourcePath} input={input} host={host} busy={busy}/>
-      : <p>请打开或导入 Markdown 文献。PDF 需要先解析为正文。</p>}
+    {busy ? <p role="status">正在后台处理。可在窗口右下角查看进度。</p> : input ?
+      <PaperPanel key={input.id + "|" + input.sourcePath} input={input}>
+        <Paper input={input} host={host} />
+      </PaperPanel> : <p>请打开或导入 Markdown 文献或英文 PDF。</p>}
   </div>;
 }
 
-function Paper({ input, host, busy }: { input: LiteratureInput; host: TranslationHost; busy: boolean }) {
+function Paper({ input, host }: { input: LiteratureInput; host: TranslationHost }) {
   const [id] = useState(() => literatureId(input));
   const [version, setVersion] = useState(0);
-  const [mode, setMode] = useState(() => hasAlignment(input.sourcePath ?? input.id) || /-译文(?: \(\d+\))?(?:\.md)?$/i.test(input.title) ? "review" : "translate");
+  const [mode, setMode] = useState(() => hasAlignment(input.sourcePath ?? input.id) || /-(?:译文|阅读稿)(?: \(\d+\))?(?:\.md)?$/i.test(input.title) ? "review" : "translate");
   const provider = useSettingsStore(s => s.providerMode);
   const model = useSettingsStore(s => s.chatModel);
   const endpoint = useSettingsStore(s => s.apiBaseUrl);
@@ -57,11 +60,7 @@ function Paper({ input, host, busy }: { input: LiteratureInput; host: Translatio
     });
   }
 
-  return <>
-    <div className="mw-translation-modes" role="group" aria-label="文献操作">
-      <button type="button" aria-pressed={mode === "translate"} disabled={localBusy} onClick={() => setMode("translate")}>全文翻译</button>
-      <button type="button" aria-pressed={mode === "review"} disabled={localBusy} onClick={() => setMode("review")}>译文校对</button>
-    </div>
+  const more = <>
     <div className="mw-translation-model">
       <select aria-label="翻译服务" disabled={localBusy} value={connection ? "server" : "custom"}
         onChange={e => e.target.value === "connect" ? tools("service") : setBackend(e.target.value === "server")}>
@@ -72,27 +71,39 @@ function Paper({ input, host, busy }: { input: LiteratureInput; host: Translatio
         onClick={() => connection ? tools("service") : openSettings("ai")}>{connection ? "服务连接" : "模型设置"}</Button>
     </div>
     <div className="mw-lit-row">
-      <Button size="sm" variant="ghost" disabled={localBusy || busy} onClick={() => tools("batch")}>批量翻译与预算</Button>
+      <Button size="sm" variant="ghost" disabled={localBusy} onClick={() => setMode(mode === "translate" ? "proofread" : "translate")}>
+        {mode === "translate" ? "译文校对" : "全文翻译"}
+      </Button>
+      <Button size="sm" variant="ghost" disabled={localBusy} onClick={() => tools("batch")}>批量翻译与预算</Button>
       <Button size="sm" variant="ghost" disabled={localBusy} onClick={() => tools("bilingual")}>双语 PDF 对照与导出</Button>
     </div>
-    {mode === "review" ? <Proofread key={label} host={host} connection={connection} label={label}/>
-      : busy ? <p role="status">任务正在后台处理。可在窗口右下角查看进度、暂停或续译。</p>
-      : !input.markdown.trim() ? <div>
-        <p>导入英文 Markdown 或 PDF，或打开一篇已有文献。译文会单独创建，原文保留。</p>
-        {input.pdf && <Button onClick={() => tools("pdf")}>解析 PDF</Button>}
-      </div>
-      : <>
-        <div className="mw-lit">
-          <TranslationPanel compact key={version + String(!!connection)} source={input.markdown} localHints={hints}
-            paperKey={`markweave.translation.v1.${id}.paper`} storageKey={`markweave.translation.v1.${id}.document`}
-            connection={connection} modelLabel={modelLabel} signal={stop.signal} onBusy={setLocalBusy}
-            onBackground={input.onBackground}
-            onCreate={markdown => input.create(name, markdown, "translation")}
-            onDownload={(markdown,draft) => download(draft ? name + "-校订稿" : name, markdown)} />
-        </div>
-        <Button size="sm" variant="ghost" disabled={localBusy} onClick={() => tools("translate")}>术语与逐段校对</Button>
-      </>}
   </>;
+  const options = <details className="mw-lit-options">
+    <summary>更多选项</summary>
+    <div className="mw-lit-options-body">{more}</div>
+  </details>;
+  if (mode !== "translate") return <>
+    <details className="mw-lit-options" open={mode === "proofread"}>
+      <summary>译文校对</summary>
+      <div className="mw-lit-options-body">
+        <Proofread key={label} host={host} connection={connection} label={label}/>
+      </div>
+    </details>
+    {options}
+  </>;
+  if (!input.markdown.trim()) return <>
+    <p>导入英文 Markdown 或 PDF，或打开一篇已有文献。</p>
+    {input.pdf && <Button onClick={() => tools("pdf")}>解析 PDF</Button>}
+    {options}
+  </>;
+  return <div className="mw-lit">
+    <TranslationPanel compact key={version + String(!!connection)} source={input.markdown} display={input.display} localHints={hints}
+      paperKey={`markweave.translation.v1.${id}.paper`} storageKey={`markweave.translation.v1.${id}.document`}
+      connection={connection} modelLabel={modelLabel} signal={stop.signal} onBusy={setLocalBusy}
+      onBackground={input.onBackground} settings={() => openSettings("ai")} tools={more}
+      onCreate={markdown => input.create(name, markdown, "translation")}
+      onDownload={(markdown,draft) => download(draft ? name + "-校订稿" : name, markdown)} />
+  </div>;
 }
 
 function Proofread({ host, connection, label }: { host: TranslationHost; connection?: Connection; label?: string }) {

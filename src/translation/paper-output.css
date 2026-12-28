@@ -1,0 +1,42 @@
+.mw-output .ty-dialog-body { gap: 18px; overflow-y: auto; }
+.mw-output .mw-paper-file { align-items: center; }
+.mw-output .mw-paper-file > div { flex: 1; min-width: 0; }
+.mw-output .mw-paper-file strong { -webkit-line-clamp: 2; }
+.mw-output .mw-paper-file .ty-btn { flex: none; }
+.mw-output small { font-size: 12px; font-weight: 400; color: var(--mw-muted); }
+.mw-output fieldset { border: 0; margin: 0; min-width: 0; padding: 0; }
+.mw-output legend { padding: 0 0 8px; font-weight: 600; }
+.mw-output legend small { margin-left: 6px; }
+.mw-output .ty-dialog-body .ty-btn { padding: 4px 9px; font-size: 12px; }
+.mw-output .ty-btn[hidden] { display: none; }
+.mw-output .ty-btn:disabled { opacity: .55; cursor: default; }
+.mw-paper-layouts { display: grid; grid-template-columns: repeat(3, 1fr); gap: 9px; }
+.mw-paper-layouts label {
+  display: flex; flex-direction: column; align-items: center; position: relative; text-align: center;
+  border-radius: 9px; border: 1px solid var(--mw-divider); padding: 10px 3px; cursor: pointer;
+}
+.mw-paper-layouts label:hover { background: var(--hover-color); }
+.mw-paper-layouts label:has(:checked) { background: var(--mw-selection); border-color: var(--mw-accent); }
+.mw-paper-layouts label:has(:focus-visible) { outline: 2px solid var(--mw-accent); outline-offset: 1px; }
+.mw-output input { margin: 0; accent-color: var(--mw-accent); cursor: pointer; }
+.theme-night .mw-output input { color-scheme: dark; }
+.mw-paper-layouts input { position: absolute; top: 10px; left: 10px; }
+.mw-layout-sample { display: flex; gap: 3px; margin: 5px auto 9px; }
+.mw-layout-sample i {
+  display: block; width: 23px; height: 31px; border: 1px solid currentColor; border-radius: 3px;
+  background: repeating-linear-gradient(to bottom, currentColor 0 1px, transparent 1px 4px) 50% 50% / 64% 65% no-repeat;
+  color: var(--mw-muted);
+}
+.mw-layout-sample i + i { color: var(--mw-accent); }
+.mw-layout-columns i { width: 15px; }
+.mw-layout-mono i:first-child { display: none; }
+.mw-output-md label { display: flex; align-items: center; gap: 8px; cursor: pointer; }
+.mw-output-md > div { margin: 4px 0 0 21px; display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+.mw-output-location > div { display: flex; gap: 10px; align-items: center; margin: 6px 0; }
+.mw-output-location bdi { flex: 1; overflow-wrap: anywhere; user-select: text; font-size: 12px; }
+@media (max-width: 530px) {
+  .mw-paper-layouts { grid-template-columns: 1fr; gap: 5px; }
+  .mw-paper-layouts label { flex-direction: row; gap: 8px; padding: 7px 10px; text-align: left; }
+  .mw-paper-layouts input { position: static; }
+  .mw-layout-sample { display: none; }
+}

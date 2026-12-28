@@ -105,13 +105,13 @@ async function saveDocumentFile(payload, showSaveDialog, fallbackDirectory, stor
 
 // Derive the automatic destination here. The renderer can never choose a
 // replacement path, even when a second translation finishes at the same time.
-async function saveTranslation({ source, content, title, saveAs }, showSaveDialog) {
+async function saveTranslation({ source, content, title, saveAs, reading }, showSaveDialog) {
   if (typeof content !== "string" || !content.trim()) throw new Error("译文为空");
   if (source && (typeof source !== "string" || !path.isAbsolute(source) || !/\.(?:md|markdown|mdown|mkd|mw|txt)$/i.test(source))) {
     throw new Error("无效的原文路径");
   }
   const stem = path.parse(source || title || "文献").name.replace(/[\\/:*?"<>|\r\n]/g, "-") || "文献";
-  const name = stem + "-译文.md";
+  const name = stem + (reading === true ? "-阅读稿.md" : "-译文.md");
   if (saveAs || !source) {
     const selected = await showSaveDialog({
       title: "另存译文（自动避开重名）", defaultPath: name,

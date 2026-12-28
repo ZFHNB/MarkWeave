@@ -58,7 +58,48 @@ interface MineruParseResult {
   retryable?: boolean;
 }
 
+export type PaperConfirmation = { source: string; total: number } & (
+  | { kind: "translate"; completed: number; resume: boolean; redo: boolean; offerLight: boolean }
+  | { kind: "cloud" }
+);
+export type PaperChoice = "local" | "light" | "cloud" | "cancel";
+
+export type PaperFormat = "dual" | "columns" | "mono";
+export interface PaperColumnPlan {
+  /** Normalized positions from the top-left of the visible page. */
+  seam: number;
+  bands: { top: number; bottom: number; split: boolean }[];
+}
+export interface PaperOutput {
+  directory: string;
+  formats: PaperFormat[];
+  markdown: boolean;
+  columns?: (PaperColumnPlan | null)[];
+}
+export interface PaperTask {
+  active: boolean;
+  total?: number;
+  completed?: number;
+  current?: number;
+  waitingForMineru?: boolean;
+  saved?: { directory: string; files: string[]; divided: number };
+  ready: boolean;
+  progress?: number;
+  failed?: boolean;
+  canceled?: boolean;
+  message?: string;
+  source?: string;
+  mono?: string;
+  dual?: string;
+  markdown?: string;
+  warning?: boolean;
+  missingImages?: number;
+}
+
 export interface MarkWeaveDesktopAPI {
+  onPaperConfirmation?: (confirm: (prompt: PaperConfirmation) => Promise<PaperChoice>) => void;
+  pdf2zh?: (action: "state" | "start" | "redo" | "poll" | "cancel" | "parse" | "export", source: string,
+    options?: "local" | "cloud" | PaperOutput) => Promise<PaperTask>;
   isDesktop?: boolean;
   titleBar?: {
     setDark: (dark: boolean) => void;
@@ -77,7 +118,7 @@ export interface MarkWeaveDesktopAPI {
   removeEmbeddingModel?: (id: string) => Promise<void>;
   writeModelKey?: (credential: { endpoint: string; key: string; kind?: "embedding" }) => Promise<void>;
   openFile: (options?: { pdfOnly?: boolean; literature?: boolean }) => Promise<OpenFileResult | null>;
-  saveTranslation?: (payload: { source?: string; title: string; content: string; saveAs?: boolean }) => Promise<SaveFileResult | null>;
+  saveTranslation?: (payload: { source?: string; title: string; content: string; saveAs?: boolean; reading?: boolean }) => Promise<SaveFileResult | null>;
   /**
    * 取拖入文件的磁盘路径。
    *
@@ -159,7 +200,7 @@ export interface MarkWeaveDesktopAPI {
     defaults: { defaultMwDir: string; backupDir: string };
   }>;
   openStorageDirectory?: (dir: string) => Promise<{ ok: boolean; path: string | null }>;
-  chooseDirectory?: () => Promise<string | null>;
+  chooseDirectory?: (purpose?: "paper", initial?: string) => Promise<string | null>;
   openThemesFolder?: () => Promise<{ path: string | null }>;
   onMenuAction: (callback: (action: string) => void) => () => void;
   onOpenPath: (callback: (filePath: string) => void) => () => void;

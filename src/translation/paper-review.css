@@ -1,0 +1,23 @@
+.mw-review .ty-dialog-body { overflow-y: auto; }
+.mw-issues section + section { margin-top: 16px; }
+.mw-issue {
+  margin-top: 10px; padding: 12px 14px;
+  border: 1px solid var(--mw-divider); border-radius: 9px;
+}
+.mw-issue > strong { font-weight: 550; color: var(--mw-accent); }
+.mw-issue p { margin: 5px 0; white-space: pre-wrap; }
+.mw-issue small, .mw-lit-notices small { display: block; margin-top: 5px; color: var(--mw-muted); }
+.mw-correction { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 8px; }
+.mw-correction .mw-correction { margin-top: 0; }
+.mw-correction button.ty-btn { padding: 4px 11px; font-size: 12px; }
+.mw-correction button[hidden] { display: none; }
+.mw-correction textarea {
+  width: 100%; flex-basis: 100%; box-sizing: border-box; background: var(--bg-color);
+  color: var(--text-color); font: inherit; line-height: 1.6; resize: vertical; padding: 8px;
+  border: 1px solid var(--mw-divider); border-radius: 7px;
+}
+
+.mw-issue-pair { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(228px, 100%), 1fr)); gap: 14px; margin: 10px 0 14px; }
+.mw-issue-pair > div { min-width: 0; overflow-wrap: anywhere; line-height: 1.65; }
+.mw-issue-pair small { margin: 0 0 4px; }
+.mw-issues section > strong { overflow-wrap: anywhere; }

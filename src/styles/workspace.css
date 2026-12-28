@@ -306,6 +306,8 @@ body.is-source-mode #btn-toggle-source {
   border-top: 1px solid var(--border-color);
 }
 #translation-status progress { min-width: 24px; }
+#translation-status [role=status] { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+#translation-status button { flex-shrink: 0; }
 @media (max-width: 1049px) {
   #app:has(#translation-status:not([hidden])) > .ty-sidebar:not(.collapsed) ~ .mw-ai-host.is-open {
     height: auto;

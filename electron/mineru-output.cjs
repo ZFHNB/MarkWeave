@@ -26,7 +26,28 @@ function markdownPriority(name) {
   return 2;
 }
 
-/** Read only Markdown and image entries. No archive path is extracted directly. */
+// Link crops only by an exact, unambiguous HTML match in the same result.
+// Image names never come from the PDF or an absolute path in the manifest.
+const isTableList = name => /(?:^|[/_])content_list\.json$/i.test(name);
+const maxListBytes = 16 * 1024 * 1024;
+function tableImages(json, images) {
+  const tables = new Map();
+  try {
+    const list = JSON.parse(json);
+    if (!Array.isArray(list)) return tables;
+    for (const row of list) {
+      if (row?.type !== "table" || typeof row.table_body !== "string") continue;
+      const key = row.table_body.trim();
+      const name = row.img_path;
+      const ok = typeof name === "string" && /^images\/[\w.-]+\.(?:png|jpe?g|webp)$/i.test(name)
+        && images.has(name) && Number.isSafeInteger(row.page_idx) && row.page_idx >= 0 && row.page_idx < 100000;
+      tables.set(key, !tables.has(key) && ok ? { name, page: row.page_idx + 1 } : null);
+    }
+  } catch { /* Optional metadata. Keep the original Markdown if unavailable. */ }
+  return tables;
+}
+
+/** Only read the note, its images and optional table index. Never unpack archive paths directly. */
 function extractMineruZip(buffer, maxEntryBytes = MAX_ENTRY_BYTES) {
   let eocd = -1;
   for (let index = buffer.length - 22; index >= Math.max(0, buffer.length - 65557); index--) {
@@ -54,7 +75,7 @@ function extractMineruZip(buffer, maxEntryBytes = MAX_ENTRY_BYTES) {
     const name = safeRelativeName(buffer.toString("utf8", offset + 46, nameEnd));
     offset = nameEnd + buffer.readUInt16LE(offset + 30) + buffer.readUInt16LE(offset + 32);
     if (offset > eocd) throw new Error("MinerU 结果包的 ZIP 目录已损坏");
-    if (name && !entries.has(name) && (/\.md$/i.test(name) || imagePath(name))) {
+    if (name && !entries.has(name) && (/\.md$/i.test(name) || imagePath(name) || (isTableList(name) && size <= maxListBytes))) {
       entries.set(name, () => {
         if ((flags & 1) || (method !== 0 && method !== 8) || size > maxEntryBytes
           || localOffset + 30 > eocd || buffer.readUInt32LE(localOffset) !== 0x04034b50) {
@@ -80,18 +101,26 @@ function extractMineruZip(buffer, maxEntryBytes = MAX_ENTRY_BYTES) {
   const images = new Map([...entries]
     .filter(([name]) => name.startsWith(prefix) && imagePath(name))
     .map(([name, read]) => [name.slice(prefix.length), read]));
-  return { markdown: entries.get(markdownName)().toString("utf8"), images };
+  const output = { markdown: entries.get(markdownName)().toString("utf8"), images };
+  const lists = [...entries.keys()].filter(n => isTableList(n) && path.posix.dirname(n) === directory);
+  if (lists.length === 1) {
+    try { output.tables = tableImages(entries.get(lists[0])().toString("utf8"), images); }
+    catch { /* The optional index must not prevent opening a valid note. */ }
+  }
+  return output;
 }
 
 async function readLocalMineruOutput(directory, base) {
   const markdownFiles = [];
   const imageFiles = [];
+  const lists = [];
   async function list(folder) {
     for (const item of await fs.readdir(folder, { withFileTypes: true })) {
       const fullPath = path.join(folder, item.name);
       if (item.isDirectory()) await list(fullPath);
       else if (item.isFile() && /\.md$/i.test(item.name)) markdownFiles.push(fullPath);
       else if (item.isFile() && imagePath(item.name)) imageFiles.push(fullPath);
+      else if (item.isFile() && isTableList(item.name)) lists.push(fullPath);
     }
   }
   await list(directory);
@@ -112,7 +141,15 @@ async function readLocalMineruOutput(directory, base) {
     const relative = safeRelativeName(path.relative(path.dirname(markdownPath), file));
     if (relative) images.set(relative, () => fs.readFile(file));
   }
-  return { markdown: await fs.readFile(markdownPath, "utf8"), images };
+  const output = { markdown: await fs.readFile(markdownPath, "utf8"), images };
+  const nearby = lists.filter(f => path.dirname(f) === path.dirname(markdownPath));
+  if (nearby.length === 1) {
+    try {
+      if ((await fs.stat(nearby[0])).size <= maxListBytes)
+        output.tables = tableImages(await fs.readFile(nearby[0], "utf8"), images);
+    } catch { /* Optional table index. */ }
+  }
+  return output;
 }
 
 function buildMineruLocalArgs(command, version, input, directory, base, zipOutput = true) {
@@ -167,14 +204,17 @@ function rewriteMineruImages(markdown, images, prefix) {
   return { markdown: updated, used, missing: missing.size };
 }
 
-function withOriginalSource(markdown, sourcePath) {
-  const source = `source_file: ${JSON.stringify(sourcePath)}`;
+function withOriginalSource(markdown, sourcePath, pdfFolder) {
+  const source = [`source_file: ${JSON.stringify(sourcePath)}`];
+  if (pdfFolder) {
+    for (const type of ["mono", "dual"]) source.push(`${type}_pdf: "${MANAGED_ASSETS}/${pdfFolder}/${type}.pdf"`);
+  }
   const clean = markdown.replace(/^\uFEFF/, "");
   const marker = /^---(\r?\n)/.exec(clean);
   if (marker && /^---[ \t]*\r?$/m.test(clean.slice(marker[0].length))) {
-    return `${marker[0]}${source}${marker[1]}${clean.slice(marker[0].length)}`;
+    return `${marker[0]}${source.join(marker[1])}${marker[1]}${clean.slice(marker[0].length)}`;
   }
-  return `---\n${source}\n---\n\n${clean}`;
+  return `---\n${source.join("\n")}\n---\n\n${clean}`;
 }
 
 // Use blank continuation cells for spans. Never guess missing columns, drop
@@ -209,7 +249,7 @@ function mineruGrid(body) {
 }
 
 // MinerU emits ordinary tables as a single HTML line. The editor renders GFM tables.
-function normalizeMineruTables(markdown) {
+function normalizeMineruTables(markdown, tables) {
   if (!/<table>/i.test(markdown)) return markdown;
   const eol = markdown.includes("\r\n") ? "\r\n" : "\n";
   const lines = markdown.split(eol);
@@ -225,11 +265,21 @@ function normalizeMineruTables(markdown) {
     if (i === 0 && line.trim() === "---") { fence = "---"; continue; }
     const table = /^ {0,3}<table>\s*<tr>(.*)<\/tr>\s*<\/table>\s*$/i.exec(line);
     if (!table) continue;
-    const rows = mineruGrid(table[1]);
+    const normalized = table[1].replace(/(\s(?:rowspan|colspan))=(\d{1,3})(?=\s|>)/gi, '$1="$2"');
+    const rows = mineruGrid(normalized);
+    const crop = tables?.get(line.trim());
+    // Broken grids and several decimals fused into one number are common
+    // on sideways pages. Never fabricate columns by splitting numeric text.
+    if (crop && (!rows || /\d+\.\d{3,}\.\d+/.test(line))) {
+      lines[i] = ["", "![中文 PDF 第 " + crop.page + " 页表格原图](" + crop.name + ")", ""].join(eol);
+      continue;
+    }
     if (!rows) continue;
     const width = rows[0].length;
     rows.splice(1, 0, Array(width).fill("---"));
     const result = rows.map(row => "| " + row.join(" | ") + " |");
+    if (crop && width > 10 && rows.some(row => row.some(cell => (cell.match(/\d+\.\d+/g) || []).length > 2)))
+      result.push("", "![中文 PDF 第 " + crop.page + " 页表格原图，供核对](" + crop.name + ")");
     if (lines[i - 1]?.trim()) result.unshift("");
     if (lines[i + 1]?.trim()) result.push("");
     lines[i] = result.join(eol);
@@ -238,7 +288,7 @@ function normalizeMineruTables(markdown) {
 }
 
 /** Save the assets before publishing the Markdown. A repeat import receives a new name. */
-async function saveMineruOutput(result, inputPath, targetPath, { overwrite = false } = {}) {
+async function saveMineruOutput(result, inputPath, targetPath, { overwrite = false, pdfFolder } = {}) {
   if (!path.isAbsolute(targetPath) || !/\.(?:md|markdown|mdown|mkd)$/i.test(targetPath)) {
     throw new Error("请选择 Markdown 保存路径");
   }
@@ -247,19 +297,20 @@ async function saveMineruOutput(result, inputPath, targetPath, { overwrite = fal
   let assetDirectory;
   let stagedFile;
   try {
-    let output = rewriteMineruImages(result.markdown, result.images, MANAGED_ASSETS);
+    const body = normalizeMineruTables(result.markdown, pdfFolder ? result.tables : undefined);
+    let output = rewriteMineruImages(body, result.images, MANAGED_ASSETS);
     if (output.used.size) {
       const assetsRoot = path.join(directory, MANAGED_ASSETS);
       await fs.mkdir(assetsRoot, { recursive: true });
       assetDirectory = await fs.mkdtemp(path.join(assetsRoot, "mineru-"));
-      output = rewriteMineruImages(result.markdown, result.images, `${MANAGED_ASSETS}/${path.basename(assetDirectory)}`);
+      output = rewriteMineruImages(body, result.images, `${MANAGED_ASSETS}/${path.basename(assetDirectory)}`);
       for (const image of output.used) {
         const target = path.join(assetDirectory, image);
         await fs.mkdir(path.dirname(target), { recursive: true });
         await fs.writeFile(target, await result.images.get(image)(), { flag: "wx" });
       }
     }
-    const markdown = withOriginalSource(normalizeMineruTables(output.markdown), inputPath);
+    const markdown = withOriginalSource(output.markdown, inputPath, pdfFolder);
     if (overwrite) {
       stagedFile = path.join(directory, `.${path.basename(targetPath)}.${randomUUID()}.tmp`);
       await fs.writeFile(stagedFile, markdown, { flag: "wx" });
@@ -283,6 +334,17 @@ async function saveMineruOutput(result, inputPath, targetPath, { overwrite = fal
   }
 }
 
+async function saveTranslatedPaper(result, paper) {
+  if (!/\p{Script=Han}/u.test(result.markdown)) throw Error("解析结果没有中文正文，请核对中文 PDF。");
+  const { name } = path.parse(paper.source);
+  const dir = paper.directory ?? path.dirname(paper.source);
+  const pdfFolder = path.basename(path.dirname(paper.pdfPath));
+  if (!/^mw-[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i.test(pdfFolder) ||
+      paper.pdfPath !== path.join(dir, MANAGED_ASSETS, pdfFolder, "mono.pdf"))
+    throw Error("中文 PDF 与原件路径不匹配。");
+  return { ok: true, ...await saveMineruOutput(result, paper.source, path.join(dir, name + "-译文.md"), { pdfFolder }) };
+}
+
 async function copyMineruAssets(markdown, sourceDocumentPath, targetDocumentPath) {
   if (!sourceDocumentPath) return;
   const from = path.dirname(sourceDocumentPath);
@@ -290,15 +352,20 @@ async function copyMineruAssets(markdown, sourceDocumentPath, targetDocumentPath
   if (path.resolve(from) === path.resolve(to)) return;
   const assetIds = new Set([...markdown.matchAll(/(?:^|[\s(<"'])\.markweave-assets\/(mineru-[a-zA-Z0-9]{6})\//g)]
     .map((match) => match[1]));
+  const header = /^\uFEFF?---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(markdown)?.[1] || "";
+  const folder = /^mono_pdf: "\.markweave-assets\/(mw-[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12})\/mono\.pdf"\r?$/im.exec(header)?.[1];
+  if (folder && header.includes('dual_pdf: ".markweave-assets/' + folder + '/dual.pdf"')) assetIds.add(folder);
   for (const assetId of assetIds) {
     const source = path.join(from, MANAGED_ASSETS, assetId);
     const target = path.join(to, MANAGED_ASSETS, assetId);
     if (!(await fs.lstat(source).catch(() => null))?.isDirectory()) continue;
     await fs.cp(source, target, { recursive: true, force: false, filter: async (entry) => {
       const info = await fs.lstat(entry);
+      if (assetId === folder) return entry === source ? info.isDirectory()
+        : info.isFile() && path.dirname(entry) === source && ["mono.pdf", "dual.pdf"].includes(path.basename(entry));
       return info.isDirectory() || (info.isFile() && imagePath(entry));
     } });
   }
 }
 
-module.exports = { buildMineruLocalArgs, copyMineruAssets, extractMineruZip, normalizeMineruTables, readLocalMineruOutput, rewriteMineruImages, saveMineruOutput };
+module.exports = { buildMineruLocalArgs, copyMineruAssets, extractMineruZip, normalizeMineruTables, readLocalMineruOutput, rewriteMineruImages, saveMineruOutput, saveTranslatedPaper };

@@ -1,4 +1,11 @@
-import { buildTask, tableIdentifiers, tableTag, type Lock, type Segment } from "./document.ts";
+import { buildTask, tableIdentifiers, tableTag, type Fragment, type Lock, type Segment } from "./document.ts";
+import { copiedEnglish } from "./validation.ts";
+
+// Check a cached cell against the exact slice before resume, local recovery
+// or assembly of a partially translated paragraph.
+export function reusableFragment(piece: Segment, cached?: Fragment): cached is Fragment {
+  return cached?.source === piece.source && !!cached.text.trim() && !copiedEnglish(piece.task, cached.text);
+}
 
 // The glossary can lock each side of a model ID separately. Keep an
 // identifier like CA-EDF or ModelName\ER in one piece on the wire, unless
@@ -78,7 +85,12 @@ export function splitRequests(part: Segment): Piece[] | undefined {
   function flush(end: number) {
     const text = cells.map(([a,b]) => source.slice(a,b).trim()).filter(Boolean);
     const fragments = text.filter(s => /^[b-hj-z](?:,|\s+[a-z])/.test(s));
-    if (fragments.length && text.some(s => /^[a-z]{2,}\s+[a-z]/.test(s) || /^[a-z]\s+[a-z]/.test(s)) &&
+    // A compact group label can absorb the initials of adjacent metric
+    // names. A lowercase suffix followed by a direction arrow is strong
+    // evidence of a broken row. Do not invent a new column layout.
+    const merged = text.some((s, i) => /^[A-Z]{2}[a-z]{2,}[A-Z]{1,3}$/.test(s) &&
+      /^[a-z]{2,}\s*[↑↓]/.test(text[i+1] ?? ""));
+    if (merged || fragments.length && text.some(s => /^[a-z]{2,}\s+[a-z]/.test(s) || /^[a-z]\s+[a-z]/.test(s)) &&
         text.filter(s => /^[a-z]/.test(s) && s.length < 45).length >= 2) {
       pieces.push({ source: source.slice(rowStart,end), start: part.start + rowStart, locks: [], preservedRow: true });
     } else {

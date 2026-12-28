@@ -8,7 +8,7 @@ export interface Frame { page: Box; content: Box; seam: number; bands: Band[] }
 export interface Piece extends Box { offset: number; scale: number; column: "left" | "right" | "full" }
 export interface Composition extends Size { pieces: Piece[]; divided: boolean }
 
-function findSeam(lines: PageRun[], width: number) {
+export function findSeam(lines: PageRun[], width: number) {
   // A gutter needs repeated left line endings and right line starts. Blank
   // space in a one-column document or a cover isn't sufficient evidence.
   const large = lines.filter(l => l.width > width * 0.16 && l.width < width * 0.51);
